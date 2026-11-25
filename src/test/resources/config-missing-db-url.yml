@@ -1,0 +1,4 @@
+database:
+  driverClass: org.postgresql.Driver
+  user: workflow
+  password: workflow

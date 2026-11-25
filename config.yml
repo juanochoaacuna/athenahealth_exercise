@@ -1,0 +1,31 @@
+# Runtime configuration, shared by every command:
+#   java -jar target/workflow-engine.jar server     config.yml   # HTTP API
+#   java -jar target/workflow-engine.jar worker     config.yml   # step executor
+#   java -jar target/workflow-engine.jar db migrate config.yml   # schema migration
+#
+# Values of the form ${VAR:-default} are read from environment variables, so containers
+# can override them without a separate file.
+
+server:
+  applicationConnectors:
+    - type: http
+      port: ${API_PORT:-8080}
+  adminConnectors:
+    - type: http
+      port: ${ADMIN_PORT:-8081}
+
+database:
+  driverClass: org.postgresql.Driver
+  url: ${DB_URL:-jdbc:postgresql://localhost:5432/workflow}
+  user: ${DB_USER:-workflow}
+  password: ${DB_PASSWORD:-workflow}
+  # Open connections lazily, so a process can start before the database is reachable.
+  initialSize: 0
+  minSize: 0
+  maxSize: 10
+  validationQuery: "/* workflow-engine health check */ SELECT 1"
+
+logging:
+  level: INFO
+  loggers:
+    com.athenahealth.exercise.workflow: INFO

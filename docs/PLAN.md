@@ -357,7 +357,7 @@ Commits go straight to `main`. Each commit is a small, self-contained feature **
 Goal: every core capability works end to end with exactly one worker. Multiple workers are deliberately left to later milestones.
 
 Expected commit sequence:
-1. Maven project with a Dropwizard application skeleton: YAML configuration, logging, health check, and the `server` / `worker` / `migrate` commands.
+1. Maven project with a Dropwizard application skeleton: YAML configuration, logging, health check, and the `server` / `worker` / `db migrate` commands.
 2. Workflow definition model and validation (unique ids, known types, existing dependencies, cycle detection, size limits from 5.1).
 3. PostgreSQL schema delivered through the migration command. Persistence for workflows and steps with Jdbi 3.
 4. The `WorkSource` interface (3.1) and its PostgreSQL implementation.

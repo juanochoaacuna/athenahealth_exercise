@@ -1,0 +1,21 @@
+# Boots the application on random ports, pointed at a database that is deliberately unreachable.
+server:
+  applicationConnectors:
+    - type: http
+      port: 0
+  adminConnectors:
+    - type: http
+      port: 0
+
+database:
+  driverClass: org.postgresql.Driver
+  url: jdbc:postgresql://127.0.0.1:1/unreachable
+  user: test
+  password: test
+  initialSize: 0
+  minSize: 0
+  properties:
+    connectTimeout: "2"
+
+logging:
+  level: WARN
