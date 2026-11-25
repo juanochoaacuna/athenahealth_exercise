@@ -1,6 +1,6 @@
 # Plan: Distributed Workflow Engine
 
-Status: **draft v1**. Decisions in this document are *proposed* and open for revision as the work progresses.
+Status: **draft v3**. Each decision is marked **Decided** or **Proposed**. Decided items were agreed in review (see the decision log in section 10.2). Proposed items are still open for revision as the work progresses.
 
 ## 1. Problem statement
 
@@ -29,15 +29,19 @@ Where the brief is ambiguous, this is how we read it. Each assumption is revisit
 1. **At-least-once execution.** A step may run more than once (for example, a worker crashes after doing the work but before reporting it). Only one result is ever recorded. Step handlers are expected to be safe to repeat (idempotent).
 2. **A worker that disappears counts as a failed attempt.** Lost workers use up the step's retry budget, so a step that crashes every worker that runs it cannot retry forever.
 3. **"Maximum retry attempts" means retries after the first attempt.** `maxRetries = 2` means up to 3 attempts.
-4. **A manual retry reruns only what didn't finish.** Failed steps get a fresh retry budget, and completed steps are not rerun. Steps downstream of the failure never ran, so they run normally. Attempt history is kept across retries.
-5. **Fail fast on step failure.** When a step exhausts its retries, the workflow is marked `FAILED` and no new steps start. Steps already running finish, but their results don't change the workflow's status.
+4. **Only `FAILED` workflows can be retried, and a retry reruns only what didn't finish.** *(Decided.)*
+   - Retrying a workflow in any other state, or retrying a single step, is rejected.
+   - Failed steps get a fresh retry budget. Completed steps are not rerun.
+   - Steps downstream of the failure never ran, so they run normally.
+   - Attempt history is kept across retries.
+5. **Fail fast on step failure, but let running steps finish.** *(Decided.)* When a step exhausts its retries, the workflow is marked `FAILED` and no new steps start. Steps already running are not cancelled: they finish, and their results are recorded, but they don't change the workflow's status.
 6. **"Network partition" means a worker cut off from the state store.** The state store is treated as the single source of truth. Its own high availability is out of scope: it runs as a single node locally.
 7. **Workflows are submitted as full definitions.** There is no workflow registry or versioning in the first version.
 8. **Step outputs flow downstream.** A step can read the outputs of the steps it depends on (needed for steps like "aggregate results").
 9. **Step types are built in.** Steps are not arbitrary user code. The engine ships a fixed set of demo step types (for example: echo, sleep, deliberately flaky, aggregate), and new types are added in code.
 10. **One trust domain.** No authentication or multi-tenancy.
 
-## 3. Key decisions (proposed)
+## 3. Key decisions
 
 ### 3.1 Coordination model: how work reaches workers
 
@@ -48,7 +52,11 @@ Where the brief is ambiguous, this is how we read it. Each assumption is revisit
 | **C. AWS-native**: DynamoDB conditional writes for claims and leases, plus SQS, running on LocalStack | Matches the brief's recommended stack. Scales horizontally. | LocalStack adds friction to local setup. Multi-item consistency is harder than in SQL transactions. The same database/queue disagreement problem as B. |
 | **D. Build on an existing engine** (Temporal, Camunda, Step Functions) | Production-grade from day one. | Hides the problems the exercise is meant to evaluate. |
 
-**Proposed: A.** Correctness is easiest to show when state and coordination live in one transactional store. The ceiling and the path beyond it (push notifications from the database, partitioning, or moving to B) are documented rather than built.
+**Decided: A, using PostgreSQL**, behind an abstraction.
+- Correctness is easiest to show when state and coordination live in one transactional store.
+- Workers obtain work only through a Java interface (working name `WorkSource`: claim, renew, complete, fail). The PostgreSQL implementation is the only one built now.
+- A future implementation could deliver work through a queue or broker (B or C) without changing the worker logic.
+- The scaling ceiling and the path beyond it (push notifications from the database, partitioning, or moving to B) are documented rather than built.
 
 ### 3.2 Scheduling: who decides what runs next
 
@@ -58,7 +66,11 @@ Where the brief is ambiguous, this is how we read it. Each assumption is revisit
 | **B. Single coordinator**: one process advances the DAG and marks steps ready; workers only execute | Clear separation of roles. Workers stay simple. Matches the brief's "API/coordinator" wording. | The coordinator is a single point of failure, so it needs leader election or a failover story. Adds a hop of latency between steps. |
 | **C. Coordinator with leader election** among several instances | Keeps B's clarity without the single point of failure. | Leader election is a distributed systems problem of its own, with risks like two leaders after a partition. The most code of the three. |
 
-**Proposed: A.** Advancing the DAG is a by-product of finishing a step: in the same transaction that records the result, the worker updates the workflow's status. The API stays stateless.
+**Decided: A.**
+- Workers pick up work independently. PostgreSQL row locks (claims that skip rows already locked by another worker) are the only coordination mechanism.
+- Advancing the DAG is a by-product of finishing a step: in the same transaction that records the result, the worker updates the workflow's status.
+- The API stays stateless.
+- DESIGN.md will explain how this covers the brief's "API/coordinator" wording: the coordinator role is spread across the workers.
 
 ### 3.3 Delivery guarantee
 
@@ -82,6 +94,8 @@ Where the brief is ambiguous, this is how we read it. Each assumption is revisit
 - Every claim increments an attempt counter, and that counter is the fencing token. Results are accepted only from the current lease holder with the current token.
 - A worker that can't renew its lease within the lease window stops the step and discards the result.
 - Expired leases are reclaimed by whichever worker notices first.
+
+**Decided: lease defaults.** The lease lasts 10 s and is renewed every ~3 s, so a crashed worker's step is recovered in about 10 s in the demo. Both values are set in the application configuration (tests use much shorter ones).
 
 ### 3.5 Retry and backoff
 
@@ -120,8 +134,12 @@ Where the brief is ambiguous, this is how we read it. Each assumption is revisit
 | **A. Plain Java** (built-in HTTP server, plain DB access, a JSON library) | Minimal footprint. The distributed logic is fully visible. Fast startup. | More boilerplate for HTTP routing and wiring. Less familiar to some reviewers. |
 | **B. Lightweight framework** (Javalin, Micronaut) | Clean routing with little magic. Small. | One more library to learn and keep updated. |
 | **C. Spring Boot** | Industry standard, with a rich ecosystem (validation, actuator metrics, data access). Familiar to reviewers. | Heavy. Annotations and auto-configuration can hide the interesting parts. Slower startup. |
+| **D. Dropwizard** (Jersey, Jackson, Jetty, Metrics; Jdbi 3 for database access) | Strong existing familiarity, which matters under the time limit. Little magic: explicit wiring keeps the distributed logic visible. Built in: YAML configuration, health checks, metrics, admin endpoints, CLI commands (e.g. a schema migration command), and test support. Jdbi gives plain SQL with clean mapping. | Smaller community than Spring Boot. Somewhat heavier than plain Java. |
 
-**Proposed: A, or B if the routing boilerplate becomes noise.** To revisit after the first milestone.
+**Decided: D, Dropwizard with Jdbi 3.**
+- It is the stack we know best, and under the time limit that outweighs the alternatives.
+- Its built-in configuration, health checks and metrics also cover operational requirements (5.1, 5.4) and part of the observability stretch goal at little cost.
+- Jdbi keeps the SQL that does the locking and leasing explicit and reviewable, rather than hidden behind an ORM.
 
 ### 3.9 Deployment topology
 
@@ -131,7 +149,7 @@ Where the brief is ambiguous, this is how we read it. Each assumption is revisit
 | **B. Separate artifacts** per role | Smaller, purpose-built images. | More build configuration for little gain at this size. |
 | **C. A single process doing both** | Simplest to run. | Can't scale or kill API and workers independently, which weakens the distribution demo. |
 
-**Proposed: A.**
+**Proposed: A.** With Dropwizard this maps naturally to one application with three commands: one runs the API server, one runs a worker, and one runs the schema migration (see 4.6).
 
 ## 4. Architecture sketch
 
@@ -148,7 +166,7 @@ flowchart LR
         wn[Worker N]
     end
 
-    store[(State store<br/>workflows · steps · executions)]
+    store[(PostgreSQL<br/>workflows · steps · executions)]
 
     client -- submit / query / retry --> api
     api -- write definitions, read state --> store
@@ -254,54 +272,60 @@ sequenceDiagram
     W1-->>S: late report (owner = W1, attempt = 1) ✘ rejected by fencing
 ```
 
+### 4.6 Local deployment (`docker compose up`)
+
+**Decided.** A plain `docker compose up` starts these containers:
+
+| Service | Containers | What it does | Lifetime |
+|---|---|---|---|
+| `db` | 1 | PostgreSQL. Data lives on a named volume, so it survives `down` and `up`. Its port is published to the host on a non-default port, so reviewers can inspect state with any SQL client. | Long-running, with a health check |
+| `migrate` | 1 | Runs the schema migration once, then exits. Nothing else does schema setup. | One-shot |
+| `api` | 1 | Stateless HTTP API on `localhost:8080`. | Long-running |
+| `worker` | 1 by default | Claims, runs and reports steps. Worker id is the container hostname. | Long-running, drains gracefully on stop |
+
+That makes 4 containers, one of which exits after the migration.
+
+- **Startup order:** `db` healthy → `migrate` completes successfully → `api` and `worker` start.
+- **Worker count:** set only by Compose. Milestone 0 runs a single worker. Multiple workers (`docker compose up --scale worker=N`) come with the later milestones.
+- **Demo:** an opt-in `demo` profile (`docker compose --profile demo up`) adds a one-shot container that submits the sample workflows and prints their outcomes. A plain `up` just starts the system.
+
+Failure scenarios map to compose commands, to be scripted as the milestones land:
+
+| Scenario | Command | Milestone |
+|---|---|---|
+| Worker crash mid-step, then restart | `docker compose kill worker`, then `docker compose up worker` | M0 |
+| Graceful shutdown | `docker compose stop worker` | M0 |
+| Full restart | `docker compose down` then `up`, keeping the volume | M0 |
+| Scale out | `docker compose up --scale worker=N` | Subsequent |
+| One of several workers crashes mid-step | `docker compose kill` on one worker replica | Subsequent |
+| Network partition | `docker network disconnect` on a worker container | Subsequent |
+
 ## 5. Scalability and reliability
 
 ### 5.1 Configurable limits
 
-Every resource the system consumes has an explicit, configurable limit. Defaults are starting points, to be tuned once we can measure.
+Every resource the system consumes has an explicit, configurable limit. Limits live in the Dropwizard YAML configuration and can be overridden by environment variables. Defaults are starting points, to be tuned once we can measure.
 
-| Setting | What it bounds | Proposed default |
+| Setting | What it bounds | Default |
 |---|---|---|
-| `MAX_WORKERS` | Workers allowed to claim steps at the same time, across the whole cluster | 10 |
-| `WORKER_CONCURRENCY` | Steps a single worker runs in parallel | 4 |
+| `WORKER_CONCURRENCY` | Steps a single worker runs in parallel. This also lets a single worker run independent branches in parallel. | 4 |
 | `POLL_INTERVAL_MIN` / `POLL_INTERVAL_MAX` | How often an idle worker polls (it backs off toward the max while idle, and resets when it finds work) | 200 ms / 5 s |
-| `LEASE_DURATION` | How long a claimed step (or worker slot) survives without renewal. Renewed every third of the lease. | 10 s |
+| `LEASE_DURATION` | How long a claimed step survives without renewal. Renewed every third of the lease. | 10 s *(decided)* |
 | `STORE_POOL_SIZE` | State store connections per process | `WORKER_CONCURRENCY + 2` for workers, 10 for the API |
 | `MAX_STEPS_PER_WORKFLOW` | Size of a submitted DAG | 100 |
 | `MAX_PAYLOAD_BYTES` | Size of a step's input and of its output | 64 KB |
 | `MAX_RETRIES_CEILING` | Upper bound on any step's `maxRetries` | 20 |
 
-**Why cap the number of workers.** Workers cost the state store resources whether or not there is work:
-- **Connections.** Total connections ≈ `MAX_WORKERS × STORE_POOL_SIZE(worker) + API pool`, and must stay under the store's connection limit. Without a cap, scaling up workers exhausts that limit and every component starts failing, not just the new workers.
-- **Query load.** Claim queries scale with workers × poll rate. Idle workers still poll.
+### 5.2 Number of workers
+
+**Decided: the number of workers is a deployment concern.** It is set only by Compose (`replicas`, or `docker compose up --scale worker=N`), and the system doesn't enforce a limit of its own.
+
+The operator keeps the following in mind when scaling, since every worker costs the database resources even when idle:
+- **Connections.** Total connections ≈ `workers × STORE_POOL_SIZE(worker) + API pool`, and must stay under the database's connection limit.
+- **Query load.** Claim queries grow with workers × poll rate.
 - **Lock contention.** More workers competing for the same few ready steps add contention without adding throughput.
 
-The limits are tied together: `MAX_WORKERS × WORKER_CONCURRENCY` is the most steps that can run at once, and the connection budget follows from it.
-
-### 5.2 Enforcing the worker limit (proposed)
-
-| Alternative | Pros | Cons |
-|---|---|---|
-| **A. Deployment-level only**: replica count in compose or the orchestrator | Nothing to build. | Not enforced by the system: a mistaken `--scale` overloads the store. Every deployment target has to get it right. |
-| **B. Worker slots in the state store**: `MAX_WORKERS` slots, each held under a lease. A worker must hold a slot before claiming steps. Workers without one wait on standby and take over slots whose leases expire. | Enforced cluster-wide with no coordinator. Reuses the step lease and heartbeat machinery. Extra workers become hot spares, so a crashed worker is replaced as soon as its slot lease expires. | A heartbeat per worker. A crashed worker's slot sits unusable until its lease expires. |
-| **C. Live-worker registry checked at startup**: workers register with heartbeats and refuse to start if the count is at the limit | Simple to explain. | Check-then-act race when several workers start together, unless serialised. A worker that's turned away is wasted, not a spare. |
-| **D. Rely on the store's own connection limit** | Nothing to build. | The failure mode is connection errors, not graceful waiting. Hits the API too. |
-
-**Proposed: B**, with compose defaults set within the limit (A) as the first line of defence. If `MAX_WORKERS` is lowered at runtime, workers holding a slot above the new limit finish their in-flight steps and then give the slot up.
-
-```mermaid
-stateDiagram-v2
-    [*] --> STARTING
-    STARTING --> STANDBY: no free slot
-    STARTING --> ACTIVE: slot acquired
-    STANDBY --> ACTIVE: a slot frees up or its lease expires
-    ACTIVE --> STANDBY: slot lease lost (e.g. partition)
-    ACTIVE --> DRAINING: shutdown requested, or slot above a lowered limit
-    DRAINING --> [*]: in-flight steps done, slot released
-    STANDBY --> [*]: shutdown requested
-```
-
-A worker that loses its slot lease also stops claiming new steps. Its in-flight steps are already protected by their own leases and fencing (section 3.4).
+`workers × WORKER_CONCURRENCY` is the most steps that can run at once.
 
 ### 5.3 Scaling further
 
@@ -318,67 +342,55 @@ A worker that loses its slot lease also stops claiming new steps. Its in-flight 
   - Workers back off and retry, and their in-flight steps self-fence (section 3.4).
   - The API returns a clear "unavailable" error instead of hanging.
   - Nothing is lost, and work resumes when the store returns.
-- **Graceful shutdown.** On shutdown a worker stops claiming, finishes in-flight steps within a grace period, and then releases its step leases and slot. If it is killed instead, its leases expire and the work is retried (at-least-once).
-- **Health checks.** The API and workers both report liveness and readiness. A worker is ready when the store is reachable, and its health reports whether it is `ACTIVE` or on `STANDBY`.
-- **Startup in any order.** Processes wait for the store to become available. Schema setup is idempotent and safe to run from several processes at once.
-- **Everything bounded.** Retries, backoff, payloads, DAG size, concurrency and connections all have caps. No unbounded in-memory queues.
+- **Graceful shutdown.** On shutdown a worker stops claiming, finishes in-flight steps within a grace period, and then releases its step leases. If it is killed instead, its leases expire and the work is retried (at-least-once).
+- **Health checks.** The API and workers both report liveness and readiness. A worker is ready when the store is reachable.
+- **Startup in any order.** Processes wait for the store to become available. Schema setup happens once, in the migration operation, and is idempotent.
+- **Everything bounded inside a process.** Retries, backoff, payloads, DAG size, per-worker concurrency and connections all have caps. No unbounded in-memory queues. (The number of workers is bounded by deployment, see 5.2.)
 - **Store high availability** is out of scope (assumption 6). The path is a replicated store with automatic failover. Leases survive a failover if the lease is longer than the failover time.
 
 ## 6. Milestones
 
 Commits go straight to `main`. Each commit is a small, self-contained feature **with its own unit tests**, and leaves the build green. Within each milestone the list below is the expected commit sequence, which may split further.
 
-### M1: Walking skeleton (single worker, end-to-end)
-- Maven project setup, configuration, logging.
-- Workflow definition model and validation (unique ids, known types, existing dependencies, cycle detection, size limits from 5.1).
-- State store schema and persistence for workflows and steps.
-- Built-in step types (echo, sleep, flaky, aggregate) behind a handler interface.
-- A worker that claims ready steps in dependency order and records results and workflow status.
+### M0: The whole system, working with a single worker
 
-**Done when** a submitted DAG (the brief's A → B, C → D → E example) runs to `COMPLETED` with one worker, both sequentially and in parallel.
+Goal: every core capability works end to end with exactly one worker. Multiple workers are deliberately left to later milestones.
 
-### M2: Retries and backoff
-- Per-step retry policy with defaults, and exponential backoff calculation.
-- `RETRYING` state with persisted next-run time. The workflow fails on exhaustion.
-- Execution history: one record per attempt, with worker, timestamps and error.
+Expected commit sequence:
+1. Maven project with a Dropwizard application skeleton: YAML configuration, logging, health check, and the `server` / `worker` / `migrate` commands.
+2. Workflow definition model and validation (unique ids, known types, existing dependencies, cycle detection, size limits from 5.1).
+3. PostgreSQL schema delivered through the migration command. Persistence for workflows and steps with Jdbi 3.
+4. The `WorkSource` interface (3.1) and its PostgreSQL implementation.
+5. Built-in step types (echo, sleep, flaky, aggregate) behind a handler interface.
+6. The worker:
+   - claims ready steps in dependency order;
+   - runs up to `WORKER_CONCURRENCY` of them in parallel, so independent branches run in parallel even with one worker;
+   - records results and workflow status.
+7. Retries: per-step retry policy, exponential backoff, the `RETRYING` state with a persisted next-run time, and failing the workflow when retries run out.
+8. Execution history: one record per attempt, with timestamps and error.
+9. Restart recovery: claimed steps carry a renewed lease (3.4). If the worker dies mid-step, its steps are retried once their leases expire and the worker comes back.
+10. API: submit, get (with steps), list, execution history, manual retry, health. Error mapping (validation, not found, conflict, store unavailable).
+11. Packaging:
+    - container image;
+    - Compose file as described in 4.6 (`db` with a published port, a one-shot `migrate`, `api`, one `worker`, and the opt-in `demo` profile);
+    - sample workflows: sequential, parallel, retry, and failure followed by a manual retry.
+12. README and DESIGN.md brought up to date for M0.
 
-**Done when** a flaky step recovers within its budget, and a step that exhausts its retries fails the workflow with history recorded.
+**Done when** `docker compose up` on a fresh clone, with one worker:
+- runs every sample workflow to its expected outcome, including the brief's A → B, C → D → E example with B and C in parallel;
+- recovers a step when the worker is killed mid-step and restarted.
 
-### M3: Multiple workers and contention
-- Concurrent-safe claiming: two workers never get the same step, and neither blocks the other.
-- Worker identity in claims and history.
-- Per-worker concurrency (`WORKER_CONCURRENCY`) and adaptive polling.
+### Subsequent milestones (open, to be detailed after M0)
 
-**Done when** N workers on a wide fan-out run every step exactly once (per attempt).
+Placeholders only. Their scope and design will be revisited once M0 is done.
 
-### M4: Leases, heartbeats, fencing
-- Lease on claim, periodic renewal, reclaiming expired leases.
-- Fenced result reporting (owner plus attempt token).
-- Self-fencing: a worker that can't renew stops the step and discards its result.
-- Worker slots: configurable `MAX_WORKERS`, standby workers, slot takeover, draining on shutdown.
-
-**Done when**
-- a simulated crash is recovered by another worker, and a stale worker's late result is rejected;
-- workers beyond `MAX_WORKERS` wait on standby and take over when an active worker dies.
-
-### M5: API
-- Submit, get (with steps), list, execution history, manual retry, health.
-- Error mapping (validation, not found, conflict, store unavailable).
-
-**Done when** the full lifecycle, including a manual retry, can be driven over HTTP.
-
-### M6: Packaging and demo
-- Container image. Compose file with the store, the API and scaled workers.
-- Sample workflows: sequential, parallel, retry, failure plus manual retry.
-- Demo script, including killing a worker mid-step and scaling workers past `MAX_WORKERS`.
-
-**Done when** `docker compose up` on a fresh clone runs every sample to its expected outcome.
-
-### M7: Documentation
-- README: quick start, architecture, example usage, testing.
-- DESIGN.md: decisions, alternatives, trade-offs, failure modes, scalability, future work.
-
-**Done when** both documents cover everything the brief lists. (Docs are also updated incrementally in earlier milestones.)
+- **M1: Multiple workers and contention.** Scale with `docker compose up --scale worker=N`. Claiming that is safe under concurrency (two workers never get the same step). Worker identity in claims and history. Adaptive polling.
+- **M2: Crashes and partitions across workers.**
+  - Another worker takes over an expired lease.
+  - Results are fenced (lease owner plus attempt token).
+  - A worker that can't renew its lease stops the step itself.
+  - Failure demos: kill one of several workers, disconnect one from the network.
+- **M3: Documentation complete.** README and DESIGN.md cover everything the brief lists. Docs are also updated incrementally along the way.
 
 ## 7. Testing strategy
 
@@ -389,17 +401,21 @@ These ship with each commit.
 - Step handlers: behaviour and parameter handling.
 - State transition rules: the workflow and step state machines.
 - Worker lease handling: renewal, loss detection, result discarding (store mocked or faked).
-- API routing and error mapping.
+- API resources and error mapping, using Dropwizard's resource test support.
 
 ### Integration tests
 These run against a real state store in a disposable container.
+For M0 (single worker):
 - End-to-end DAG execution: sequential, parallel, diamond.
 - Retry with backoff to success; exhaustion to `FAILED`; manual retry to `COMPLETED`.
+- Restart recovery: a step whose lease expired (worker died mid-step) is retried when a worker comes back.
+- Restart: state survives reconnecting to the store.
+- HTTP API smoke test against the full running application (Dropwizard's app test support).
+- Migration command: runs on an empty database, and is a no-op when run again.
+
+For subsequent milestones (multiple workers):
 - Contention: many workers, many steps, exactly one execution per step attempt.
 - Crash recovery: a lease expires, another worker reclaims it, and the stale result is fenced out.
-- Worker limit: with more workers than `MAX_WORKERS`, only `MAX_WORKERS` claim steps. When an active worker stops renewing, a standby worker takes its slot.
-- Restart: state survives reconnecting to the store.
-- HTTP API smoke test over a real socket.
 
 Tests that depend on timing use short leases and backoffs, and poll for outcomes rather than sleeping fixed amounts, to avoid flakiness.
 
@@ -407,8 +423,8 @@ Tests that depend on timing use short leases and backoffs, and poll for outcomes
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| Scope creep into stretch goals | Core requirements end up half-finished | Milestones are ordered by the core requirements. Stretch goals only after M7. |
-| Concurrency bugs that only show under load | Duplicate execution or stuck workflows | Contention and crash integration tests from M3/M4 on. Fencing on every state-changing write. |
+| Scope creep into stretch goals | Core requirements end up half-finished | Milestones are ordered by the core requirements. Stretch goals only after the core milestones (M0 to M3). |
+| Concurrency bugs that only show under load | Duplicate execution or stuck workflows | Contention and crash integration tests from M1/M2 on. Fencing on every state-changing write. |
 | Flaky timing-dependent tests | Low confidence, wasted time | Configurable short leases in tests. Poll-until-condition helpers. Deterministic crash simulation (claim without heartbeats) instead of real kills in tests. |
 | Lease length tuned badly | Slow recovery, or false takeovers during pauses | Configurable. Renew at a third of the lease. Workers consider their lease lost slightly before the store does. |
 | Clock skew between nodes | Leases expire early or late | All lease and backoff arithmetic uses the store's clock. Workers only use their own clock conservatively, to self-fence. |
@@ -419,8 +435,7 @@ Tests that depend on timing use short leases and backoffs, and poll for outcomes
 
 Not yet settled. Candidates to defer, roughly in the order we'd pick them up if time allows:
 
-- Cancel running workflows (optional in the brief).
-- Step timeouts (partly follows from leases).
+- Cancel running workflows (optional in the brief).- Step timeouts (partly follows from leases).
 - Observability: metrics and structured logs.
 - Retry jitter.
 - Admin UI.
@@ -431,13 +446,28 @@ Not yet settled. Candidates to defer, roughly in the order we'd pick them up if 
 - High availability of the state store.
 - Authentication and multi-tenancy.
 
-## 10. Open questions
+## 10. Open questions and decisions
 
-1. **Coordination model:** is database-as-queue (3.1 A) acceptable to the reviewers, or should we show a message broker or AWS stack (3.1 B/C) despite the added complexity?
-2. **Scheduling:** does "API/coordinator" in the brief imply an expected coordinator role, or is a leaderless design fine if explained?
-3. **Framework:** plain Java vs a lightweight framework vs Spring Boot. Decide after M1.
-4. **Lease defaults:** what lease length and renewal interval make a good demo without false takeovers?
-5. **Manual retry scope:** should it also be possible to rerun a `COMPLETED` workflow, or a single step?
-6. **Failure policy:** should a failing branch cancel its running siblings (stop immediately) instead of letting them finish?
-7. **Workers over the limit:** should a worker beyond `MAX_WORKERS` wait on standby (proposed), or exit with a clear error so the orchestrator notices the misconfiguration?
-8. **Limit defaults:** are the defaults in 5.1 sensible for the demo, or should `MAX_WORKERS` be lower (e.g. 3) so the standby behaviour is visible with a small `--scale`?
+### 10.1 Open
+
+1. **Multiple workers:** scope and design of the multi-worker milestones (M1, M2), to be detailed once M0 is done.
+
+### 10.2 Decision log
+
+Decided in review on 2026-11-25.
+
+| # | Question | Decision | Reflected in |
+|---|---|---|---|
+| # | Question | Decision | Reflected in |
+|---|---|---|---|
+| 1 | How does work reach workers? | PostgreSQL as the queue: workers claim ready steps with row locks. Workers obtain work through an interface (`WorkSource`), so a queue or broker can replace it later. | 3.1, M0 |
+| 2 | Coordinator or leaderless? | Leaderless. Workers pick up work independently, and database locks are the only coordination mechanism. | 3.2 |
+| 3 | Framework and database access | Dropwizard, with Jdbi 3 for database access (chosen for familiarity under the time limit). | 3.8, 3.9, M0, section 7 |
+| 4 | Lease defaults | 10 s lease, renewed every ~3 s. Both set in the application configuration. | 3.4, 5.1 |
+| 5 | Manual retry scope | Only `FAILED` workflows can be retried, and only failed steps rerun. No retry of completed workflows or single steps. | Assumption 4 |
+| 6 | Sibling steps when a branch fails | Let running steps finish. No new steps start. | Assumption 5 |
+| 7 | Number of workers | Set only by Compose (replicas / `--scale`). | 5.2, 4.6 |
+| 8 | Schema setup | A dedicated migration operation, run once by a one-shot `migrate` container. Other processes don't set up the schema. | 4.6, M0 |
+| 9 | Scope of the first milestone | M0 makes the whole system work with a single worker. Multiple workers are left to subsequent milestones, to be detailed later. Compose runs one worker by default. | Section 6, 4.6 |
+| 10 | Demo container | Opt-in through a `demo` compose profile. | 4.6 |
+| 11 | Database port | Published to the host (on a non-default port) for inspection. | 4.6 |
