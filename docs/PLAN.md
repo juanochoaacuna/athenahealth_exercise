@@ -115,7 +115,21 @@ Where the brief is ambiguous, this is how we read it. Each assumption is revisit
 | **B. Registered definitions**: register a definition (name plus version) once, then start instances by reference | Enables versioning, a stretch goal. Smaller submissions. | Extra endpoints and lifecycle (update, deprecate). |
 | **C. Code-defined workflows** (a Java DSL) | Type-safe, with full language power. | Needs a deploy to change a workflow. Harder to submit over the API. |
 
-**Proposed: A.** A snapshot of the definition is stored with each instance, which keeps B open later. Definitions are validated at submit time: unique ids, known step types, existing dependencies, no cycles.
+**Decided: A.** A snapshot of the definition is stored with each instance, which keeps B open later.
+
+The format:
+- A definition is a `name` (required, not unique) and a list of `steps`.
+- Each step has a UUID `id`, a `type`, any JSON object as `input`, `dependsOn` ids, and an optional `retry` block. Fields left out of the `retry` block take their defaults.
+- Unknown JSON fields are ignored.
+
+Definitions are immutable records, checked at submit time by a `DefinitionValidator` class that reports every problem at once:
+- ids are UUIDs and unique;
+- types come from a hard-coded `StepType` enum;
+- every dependency exists, and no step depends on itself (with its own clear error);
+- there are no cycles, and each cycle is named step by step;
+- the limits in 5.1 are respected.
+
+A dependency listed twice is only a warning. Disconnected graphs are allowed. Empty workflows are rejected.
 
 ### 3.7 Data passing between steps
 
@@ -312,9 +326,9 @@ Every resource the system consumes has an explicit, configurable limit. Limits l
 | `POLL_INTERVAL_MIN` / `POLL_INTERVAL_MAX` | How often an idle worker polls (it backs off toward the max while idle, and resets when it finds work) | 200 ms / 5 s |
 | `LEASE_DURATION` | How long a claimed step survives without renewal. Renewed every third of the lease. | 10 s *(decided)* |
 | `STORE_POOL_SIZE` | State store connections per process | `WORKER_CONCURRENCY + 2` for workers, 10 for the API |
-| `MAX_STEPS_PER_WORKFLOW` | Size of a submitted DAG | 100 |
-| `MAX_PAYLOAD_BYTES` | Size of a step's input and of its output | 64 KB |
-| `MAX_RETRIES_CEILING` | Upper bound on any step's `maxRetries` | 20 |
+| `limits.maxStepsPerWorkflow` | Size of a submitted DAG | 100 |
+| `limits.maxPayloadSize` | Size of a step's input (and later its output), as serialized JSON | 64 KiB |
+| `limits.maxRetriesCeiling` | Upper bound on any step's `maxRetries` | 20 |
 
 ### 5.2 Number of workers
 
@@ -471,3 +485,6 @@ Decided in review on 2026-11-25.
 | 9 | Scope of the first milestone | M0 makes the whole system work with a single worker. Multiple workers are left to subsequent milestones, to be detailed later. Compose runs one worker by default. | Section 6, 4.6 |
 | 10 | Demo container | Opt-in through a `demo` compose profile. | 4.6 |
 | 11 | Database port | Published to the host (on a non-default port) for inspection. | 4.6 |
+| 12 | Definition format and validation | Steps as a list. UUID step ids. `input` is any JSON object. `retry` is optional with defaults. Unknown fields are ignored. Immutable records, plus a `DefinitionValidator` class that reports all problems at once and names each cycle. Duplicate dependencies only warn; self-dependency gets its own error; disconnected graphs allowed; empty workflows rejected; name required, not unique. | 3.6 |
+| 13 | Step types | A hard-coded `StepType` enum (`echo`, `sleep`, `flaky`, `aggregate`). Adding a type means changing code. | 3.6 |
+| 14 | Definition limits | A `limits` section in the YAML config: `maxStepsPerWorkflow`, `maxPayloadSize`, `maxRetriesCeiling`. | 5.1 |

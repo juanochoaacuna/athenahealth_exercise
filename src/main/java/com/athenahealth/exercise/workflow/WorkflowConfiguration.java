@@ -22,4 +22,18 @@ public class WorkflowConfiguration extends Configuration {
     public void setDataSourceFactory(DataSourceFactory database) {
         this.database = database;
     }
+
+    @Valid
+    @NotNull
+    private LimitsConfiguration limits = new LimitsConfiguration();
+
+    @JsonProperty("limits")
+    public LimitsConfiguration getLimits() {
+        return limits;
+    }
+
+    @JsonProperty("limits")
+    public void setLimits(LimitsConfiguration limits) {
+        this.limits = limits;
+    }
 }

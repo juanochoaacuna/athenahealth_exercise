@@ -25,6 +25,12 @@ database:
   maxSize: 10
   validationQuery: "/* workflow-engine health check */ SELECT 1"
 
+# Bounds on what a submitted workflow may contain.
+limits:
+  maxStepsPerWorkflow: 100
+  maxPayloadSize: 64KiB     # per step input, measured as serialized JSON
+  maxRetriesCeiling: 20     # highest maxRetries a step may ask for
+
 logging:
   level: INFO
   loggers:

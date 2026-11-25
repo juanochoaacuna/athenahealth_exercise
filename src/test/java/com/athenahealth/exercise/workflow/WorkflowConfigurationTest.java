@@ -15,6 +15,7 @@ import io.dropwizard.db.DataSourceFactory;
 import io.dropwizard.jackson.Jackson;
 import io.dropwizard.jersey.validation.Validators;
 import io.dropwizard.jetty.HttpConnectorFactory;
+import io.dropwizard.util.DataSize;
 import java.util.Map;
 import org.apache.commons.text.StringSubstitutor;
 import org.junit.jupiter.api.Test;
@@ -37,6 +38,29 @@ class WorkflowConfigurationTest {
         DefaultServerFactory server = (DefaultServerFactory) config.getServerFactory();
         assertEquals(8080, ((HttpConnectorFactory) server.getApplicationConnectors().get(0)).getPort());
         assertEquals(8081, ((HttpConnectorFactory) server.getAdminConnectors().get(0)).getPort());
+
+        LimitsConfiguration limits = config.getLimits();
+        assertEquals(100, limits.getMaxStepsPerWorkflow());
+        assertEquals(DataSize.kibibytes(64), limits.getMaxPayloadSize());
+        assertEquals(20, limits.getMaxRetriesCeiling());
+    }
+
+    @Test
+    void limitsFallBackToDefaultsWhenTheSectionIsMissing() throws Exception {
+        WorkflowConfiguration config = factory.build(new ResourceConfigurationSourceProvider(), "test-config.yml");
+
+        assertEquals(100, config.getLimits().getMaxStepsPerWorkflow());
+        assertEquals(DataSize.kibibytes(64), config.getLimits().getMaxPayloadSize());
+        assertEquals(20, config.getLimits().getMaxRetriesCeiling());
+    }
+
+    @Test
+    void rejectsOutOfRangeLimits() {
+        ConfigurationValidationException e = assertThrows(ConfigurationValidationException.class,
+                () -> factory.build(new ResourceConfigurationSourceProvider(), "config-invalid-limits.yml"));
+
+        assertTrue(e.getMessage().contains("limits.maxStepsPerWorkflow"), e.getMessage());
+        assertTrue(e.getMessage().contains("limits.maxRetriesCeiling"), e.getMessage());
     }
 
     @Test
