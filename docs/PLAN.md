@@ -381,47 +381,35 @@ The operator keeps the following in mind when scaling, since every worker costs 
 
 Commits go straight to `main`. Each commit is a small, self-contained feature **with its own unit tests**, and leaves the build green. Within each milestone the list below is the expected commit sequence, which may split further.
 
-### M0: The whole system, working with a single worker
+### M0: The whole system, working with a single worker *(done)*
 
-Goal: every core capability works end to end with exactly one worker. Multiple workers are deliberately left to later milestones.
+Goal: every core capability works end to end with one worker. The plan held up; the sequence changed in a few places along the way (noted below), which is how it was meant to work.
 
-Expected commit sequence:
-1. Maven project with a Dropwizard application skeleton: YAML configuration, logging, health check, and the `server` / `worker` / `db migrate` commands.
-2. Workflow definition model and validation (unique ids, known types, existing dependencies, cycle detection, size limits from 5.1).
-3. PostgreSQL schema delivered through the migration command (Liquibase XML changesets). A `WorkflowStore` interface with a Jdbi 3 implementation (`JdbiWorkflowStore`): create, find, list.
-4. The `WorkSource` interface (3.1) and its PostgreSQL implementation (`JdbiWorkSource`): claim a ready step, complete it with an output, or fail it with an error. Adds step output, error, worker and timestamps, and workflow error and timestamps.
-5. Built-in step types (echo, sleep, flaky, aggregate) behind a `StepHandler` interface, looked up in a `StepHandlerRegistry` that must cover every `StepType`. Each handler checks its own input, at submit time (through `DefinitionValidator`) and again before running.
-6. The worker:
-   - claims ready steps in dependency order;
-   - runs up to `WORKER_CONCURRENCY` of them in parallel, so independent branches run in parallel even with one worker;
-   - records results and workflow status.
-7. Retries: per-step retry policy, exponential backoff, the `RETRYING` state with a persisted next-run time, and failing the workflow when retries run out.
-8. Execution history: one record per attempt, with timestamps and error.
-9. Restart recovery: claimed steps carry a renewed lease (3.4). If the worker dies mid-step, its steps are retried once their leases expire and the worker comes back.
-10. API: submit, get (with steps), list, execution history, manual retry, health. Error mapping (validation, not found, conflict, store unavailable).
-11. Packaging:
-    - container image;
-    - Compose file as described in 4.6 (`db` with a published port, a one-shot `migrate`, `api`, one `worker`);
-    - sample workflows: sequential, parallel, retry, failure followed by a manual retry, and a long-running step;
-    - `scripts/crash-demo.sh`: kill the worker mid-step, restart it, show the recovery.
-12. Browser client, served by the API process at `/`: submit user-provided or sample workflows, list them, and watch one run (steps table, execution timeline, history, manual retry).
-13. README and DESIGN.md brought up to date for M0.
+| # | Commit | What it delivered | Changes from the original plan |
+|---|---|---|---|
+| 1 | `1cae0cb` | Dropwizard skeleton: configuration, health check, `server` / `worker` / `db migrate` commands | — |
+| 2 | `596d3a0` | Definition model and `DefinitionValidator` | — |
+| 3 | `79f63d8` | Schema (Liquibase), `WorkflowStore` + Jdbi implementation, Testcontainers tests | — |
+| 4 | `be37289` | `WorkSource`: claim, complete, fail | — |
+| 5 | `9c9e233` | Step handlers and their registry | — |
+| 6 | `2c8f753` | The worker loop, concurrency, graceful shutdown | — |
+| 7 | `16d15ec` | Retries, exponential backoff, retryable vs non-retryable errors, fencing by attempt | Fencing by attempt arrived here, ahead of leases. |
+| 8 | `9558b58` | Execution history | — |
+| 9 | `f256472` | Leases, renewal, self-fencing, recovery of expired leases | Recovery by *any* worker and self-fencing, planned for M2, were built here: they are the same code with one worker or many. |
+| 10 | `db0fd78` | HTTP API under `/api/v1`, manual retry, `503` when the database is down | Versioned path prefix added. |
+| 11 | `e770770` | Docker image, Compose, samples, crash demo | The `demo` Compose profile was dropped in favour of a browser client. |
+| 12 | `ce26219` | Browser client at `/` | New: replaced the demo container. |
+| 13 | this commit | README.md, DESIGN.md, `docker-compose.yml` | Documentation moved here from M3. |
 
-**Done when** `docker compose up` on a fresh clone, with one worker:
-- runs every sample workflow to its expected outcome, including the brief's A → B, C → D → E example with B and C in parallel;
-- recovers a step when the worker is killed mid-step and restarted.
+**Done when** `docker compose up` on a fresh clone, with one worker, runs every sample workflow to its expected outcome (including the brief's A → B, C → D → E with B and C in parallel) and recovers a step when the worker is killed mid-step and restarted. *Met:* verified on a fresh clone with the samples and `scripts/crash-demo.sh`.
 
-### Subsequent milestones (open, to be detailed after M0)
+### Subsequent milestones (open)
 
-Placeholders only. Their scope and design will be revisited once M0 is done.
+Much of what M1 and M2 originally listed (claims that are safe under concurrency, worker identity in claims and history, takeover of expired leases, fencing, self-fencing) was built in M0, because it is the same code whether one worker runs or many. What remains is proving it with several processes, and hardening. In priority order (DESIGN.md section 10):
 
-- **M1: Multiple workers and contention.** Scale with `docker compose up --scale worker=N`. Claiming that is safe under concurrency (two workers never get the same step). Worker identity in claims and history. Adaptive polling.
-- **M2: Crashes and partitions across workers.**
-  - Another worker takes over an expired lease.
-  - Results are fenced (lease owner plus attempt token).
-  - A worker that can't renew its lease stops the step itself.
-  - Failure demos: kill one of several workers, disconnect one from the network.
-- **M3: Documentation complete.** README and DESIGN.md cover everything the brief lists. Docs are also updated incrementally along the way.
+- **M1: Multiple workers, demonstrated.** Automated tests with several worker processes running whole workflows; scripted demos with `docker compose up --scale worker=N`: kill one of several workers, disconnect one from the network. Adaptive polling.
+- **M2: Operability.** Application metrics (claims, attempts by outcome, lease losses, recoveries, queue depth), a worker health endpoint, structured logs.
+- **M3: API hardening and features.** Idempotent submission, a request size cap, cancel, step timeouts, retry jitter, history retention.
 
 ## 7. Testing strategy
 
@@ -547,7 +535,7 @@ Decided in review on 2026-11-25.
 | 52 | Listing | Newest first; `limit` 1–100 (default 20), `offset` ≥ 0; `{items, limit, offset, hasMore}`, with `hasMore` from fetching one extra row. No status filter yet. | M0 commit 10 |
 | 53 | Deferred API features | Idempotency keys on submit and a total request size cap: out of scope, recorded as nice to have (section 9). | Section 9 |
 | 54 | Image | Multi-stage `Dockerfile`: `maven:3.9.11-eclipse-temurin-21` builds the jar (dependencies in their own cached layer, tests skipped), `eclipse-temurin:21.0.8_9-jre` runs it as a non-root user with `config.yml` baked in. A fresh clone needs only Docker. | 4.6, M0 commit 11 |
-| 55 | Compose wiring | `compose.yaml`: one shared image (built by `migrate`, used by `api` and `worker`), configured by environment variables. `db` health-checked and published on 15432; `migrate` after `db` is healthy; `api` (8080, admin 8081, health-checked) and `worker` after `migrate` succeeds. Worker id from the hostname; 10 s stop timeout for the 8 s grace period. No automatic restarts. | 4.6, M0 commit 11 |
+| 55 | Compose wiring | `docker-compose.yml`: one shared image (built by `migrate`, used by `api` and `worker`), configured by environment variables. `db` health-checked and published on 15432; `migrate` after `db` is healthy; `api` (8080, admin 8081, health-checked) and `worker` after `migrate` succeeds. Worker id from the hostname; 10 s stop timeout for the 8 s grace period. No automatic restarts. | 4.6, M0 commit 11 |
 | 56 | Sample workflows | JSON files in `samples/`: sequential, the brief's parallel example, retry, fail-then-manual-retry, and a long-running step for the crash demo. A unit test keeps them valid; an end-to-end test runs 01–04 to their expected outcomes through the API. | M0 commit 11 |
 | 57 | Crash demo | `scripts/crash-demo.sh` (needs only `curl` and Docker Compose): submits the long-running sample, kills the worker with SIGKILL mid-step, restarts it, and prints the history (`ABANDONED`, then `COMPLETED`). | M0 commit 11 |
 | 58 | Demo client | No `demo` profile or container. A browser client that submits user-provided or sample workflows through the API becomes M0 commit 12; README/DESIGN move to commit 13. | 4.6, section 6 |

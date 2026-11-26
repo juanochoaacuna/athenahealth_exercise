@@ -1,5 +1,5 @@
 # Builds the workflow engine from source, so a fresh clone needs only Docker.
-# One image, several roles: the command picks one (server, worker, db migrate). See compose.yaml.
+# One image, several roles: the command picks one (server, worker, db migrate). See docker-compose.yml.
 
 # --- build: compile and package the jar (tests need Docker themselves, so they run outside the image build) ---
 FROM maven:3.9.11-eclipse-temurin-21 AS build
