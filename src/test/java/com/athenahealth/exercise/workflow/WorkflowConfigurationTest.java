@@ -45,6 +45,12 @@ class WorkflowConfigurationTest {
         assertEquals(DataSize.kibibytes(64), limits.getMaxPayloadSize());
         assertEquals(20, limits.getMaxRetriesCeiling());
         assertEquals(Duration.minutes(1), limits.getMaxSleep());
+        WorkerConfiguration worker = config.getWorker();
+        assertEquals(null, worker.getId(), "empty WORKER_ID means: generate one");
+        assertEquals(4, worker.getConcurrency());
+        assertEquals(Duration.milliseconds(500), worker.getPollInterval());
+        assertEquals(Duration.seconds(5), worker.getErrorBackoff());
+        assertEquals(Duration.seconds(8), worker.getShutdownGracePeriod());
     }
 
     @Test
@@ -69,11 +75,15 @@ class WorkflowConfigurationTest {
     void environmentVariablesOverrideDefaults() throws Exception {
         WorkflowConfiguration config = factory.build(shippedConfigWithEnvironment(Map.of(
                 "DB_URL", "jdbc:postgresql://db:5432/workflow",
-                "API_PORT", "9090")), "config.yml");
+                "API_PORT", "9090",
+                "WORKER_ID", "worker-1",
+                "WORKER_CONCURRENCY", "8")), "config.yml");
 
         assertEquals("jdbc:postgresql://db:5432/workflow", config.getDataSourceFactory().getUrl());
         DefaultServerFactory server = (DefaultServerFactory) config.getServerFactory();
         assertEquals(9090, ((HttpConnectorFactory) server.getApplicationConnectors().get(0)).getPort());
+        assertEquals("worker-1", config.getWorker().getId());
+        assertEquals(8, config.getWorker().getConcurrency());
     }
 
     @Test

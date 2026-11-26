@@ -1,7 +1,9 @@
 package com.athenahealth.exercise.workflow.cli;
 
+import com.athenahealth.exercise.workflow.Services;
+import com.athenahealth.exercise.workflow.WorkflowApplication;
 import com.athenahealth.exercise.workflow.WorkflowConfiguration;
-import io.dropwizard.core.Application;
+import com.athenahealth.exercise.workflow.worker.Worker;
 import io.dropwizard.core.cli.EnvironmentCommand;
 import io.dropwizard.core.setup.Environment;
 import java.util.concurrent.CountDownLatch;
@@ -13,9 +15,9 @@ import org.slf4j.LoggerFactory;
 /**
  * {@code worker} command: runs a worker process that executes workflow steps.
  *
- * <p>Uses the same configuration and {@link Application#run} wiring as the API server, but starts no HTTP server.
- * The worker runs until the JVM is asked to shut down (e.g. {@code docker compose stop}). The step-execution loop
- * itself is added in a later commit, as a managed object started here.
+ * <p>Uses the same configuration and {@link WorkflowApplication#run} wiring as the API server, but starts no HTTP
+ * server: it registers a {@link Worker} and runs until the JVM is asked to shut down (e.g. {@code docker compose
+ * stop}). The worker is registered last, so it starts after the connection pool and stops before it.
  */
 public class WorkerCommand extends EnvironmentCommand<WorkflowConfiguration> {
 
@@ -23,13 +25,21 @@ public class WorkerCommand extends EnvironmentCommand<WorkflowConfiguration> {
     /** How long a shutdown waits for managed objects to stop before the JVM exits anyway. */
     private static final long SHUTDOWN_TIMEOUT_SECONDS = 30;
 
-    public WorkerCommand(Application<WorkflowConfiguration> application) {
+    private final WorkflowApplication application;
+
+    public WorkerCommand(WorkflowApplication application) {
         super(application, "worker", "Runs a worker that executes workflow steps");
+        this.application = application;
     }
 
     @Override
     protected void run(Environment environment, Namespace namespace, WorkflowConfiguration configuration)
             throws Exception {
+        Services services = application.services();
+        Worker worker = new Worker(services.workSource(), services.stepHandlers(), environment.getObjectMapper(),
+                configuration.getWorker(), configuration.getLimits());
+        environment.lifecycle().manage(worker);
+
         CountDownLatch stopSignal = new CountDownLatch(1);
         CountDownLatch stopped = new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -38,7 +48,7 @@ public class WorkerCommand extends EnvironmentCommand<WorkflowConfiguration> {
             awaitQuietly(stopped);
         }, "worker-shutdown"));
 
-        LOG.info("Worker started");
+        LOG.info("Worker {} starting", worker.id());
         try {
             LifecycleRunner.runUntil(environment.lifecycle().getManagedObjects(), stopSignal);
         } finally {

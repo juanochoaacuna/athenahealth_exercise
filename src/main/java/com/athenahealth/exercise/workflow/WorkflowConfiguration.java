@@ -36,4 +36,18 @@ public class WorkflowConfiguration extends Configuration {
     public void setLimits(LimitsConfiguration limits) {
         this.limits = limits;
     }
+
+    @Valid
+    @NotNull
+    private WorkerConfiguration worker = new WorkerConfiguration();
+
+    @JsonProperty("worker")
+    public WorkerConfiguration getWorker() {
+        return worker;
+    }
+
+    @JsonProperty("worker")
+    public void setWorker(WorkerConfiguration worker) {
+        this.worker = worker;
+    }
 }

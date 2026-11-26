@@ -340,6 +340,9 @@ Every resource the system consumes has an explicit, configurable limit. Limits l
 | `limits.maxPayloadSize` | Size of a step's input (and later its output), as serialized JSON | 64 KiB |
 | `limits.maxRetriesCeiling` | Upper bound on any step's `maxRetries` | 20 |
 | `limits.maxSleep` | Longest a `sleep` step may wait | 1 minute |
+| `worker.concurrency` | Steps one worker runs at once (env `WORKER_CONCURRENCY`) | 4 |
+| `worker.pollInterval` / `worker.errorBackoff` | Idle wait / wait after a database error | 500 ms / 5 s |
+| `worker.shutdownGracePeriod` | Time running steps get to finish on shutdown | 8 s |
 
 ### 5.2 Number of workers
 
@@ -515,3 +518,8 @@ Decided in review on 2026-11-25.
 | 28 | Input checks | Each handler validates its own input. `DefinitionValidator` asks it at submit time (through a `StepInputValidator` interface, so the definition package doesn't depend on the handlers), and the registry checks again before running. | M0 commit 5 |
 | 29 | Built-in behaviours | `echo` outputs its input. `sleep` waits `millis` (required, capped by `limits.maxSleep`) and stops when interrupted. `flaky` deterministically fails its first `failTimes` attempts. `aggregate` outputs its dependencies' outputs keyed by step id, plus a count, without merging. | M0 commit 5 |
 | 30 | Deferred | Whether some errors should skip retries is decided with retries (commit 7). The output size limit is checked by the worker (commit 6). | M0 commits 6–7 |
+| 31 | Worker wiring | `WorkflowApplication.run` builds the shared `Services` (store, work source, step handlers); the `worker` command reads them and registers a `Worker` as a managed object, so only worker processes run steps. | M0 commit 6 |
+| 32 | Worker concurrency | `worker.concurrency` (default 4) identical loops, each claim → run → report. Idle loops wait a fixed `worker.pollInterval` (500 ms); adaptive polling stays in M1. | M0 commit 6 |
+| 33 | Worker outcomes | Handler output → `complete`; handler exception (including invalid input) → `fail` with `Type: message` (stack trace only in the log); output over `limits.maxPayloadSize` or not JSON → `fail`; a rejected report is logged and skipped. | M0 commit 6 |
+| 34 | Worker resilience | A failed claim waits `worker.errorBackoff` (5 s) and carries on. A failed report is retried 3 times (200 ms, then doubling), then given up; the step stays `RUNNING` until restart recovery (commit 9). | M0 commit 6 |
+| 35 | Worker shutdown | Stop claiming, let running steps finish for `worker.shutdownGracePeriod` (8 s, inside Docker's default 10 s), then interrupt them and leave them `RUNNING` rather than failing their workflow. Logs only for now; metrics later. | M0 commit 6 |

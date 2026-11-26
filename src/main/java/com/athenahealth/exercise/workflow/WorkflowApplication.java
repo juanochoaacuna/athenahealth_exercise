@@ -1,7 +1,10 @@
 package com.athenahealth.exercise.workflow;
 
 import com.athenahealth.exercise.workflow.cli.WorkerCommand;
+import com.athenahealth.exercise.workflow.steps.StepHandlerRegistry;
 import com.athenahealth.exercise.workflow.store.jdbi.JdbiSupport;
+import com.athenahealth.exercise.workflow.store.jdbi.JdbiWorkflowStore;
+import com.athenahealth.exercise.workflow.work.jdbi.JdbiWorkSource;
 import io.dropwizard.configuration.EnvironmentVariableSubstitutor;
 import io.dropwizard.configuration.SubstitutingSourceProvider;
 import io.dropwizard.core.Application;
@@ -24,6 +27,9 @@ public class WorkflowApplication extends Application<WorkflowConfiguration> {
 
     /** Name of the database health check, as reported on the admin {@code /healthcheck} endpoint. */
     public static final String DATABASE_HEALTH_CHECK = "postgresql";
+
+    /** Set by {@link #run}; read by commands that run after it, such as {@link WorkerCommand}. */
+    private volatile Services services;
 
     public static void main(String[] args) throws Exception {
         new WorkflowApplication().run(args);
@@ -52,8 +58,26 @@ public class WorkflowApplication extends Application<WorkflowConfiguration> {
     @Override
     public void run(WorkflowConfiguration configuration, Environment environment) {
         // Building Jdbi registers the connection pool with the lifecycle and a database health check.
-        // The store and API resources will be wired to this instance in later commits.
         Jdbi jdbi = new JdbiFactory().build(environment, configuration.getDataSourceFactory(), DATABASE_HEALTH_CHECK);
         JdbiSupport.configure(jdbi, environment.getObjectMapper());
+
+        services = new Services(
+                new JdbiWorkflowStore(jdbi),
+                new JdbiWorkSource(jdbi),
+                StepHandlerRegistry.defaults(configuration.getLimits()));
+        // API resources are registered here in a later commit.
+    }
+
+    /**
+     * The services built by {@link #run}.
+     *
+     * @throws IllegalStateException if called before {@link #run}
+     */
+    public Services services() {
+        Services current = services;
+        if (current == null) {
+            throw new IllegalStateException("services are only available once the application has run");
+        }
+        return current;
     }
 }

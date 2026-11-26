@@ -1,6 +1,8 @@
 package com.athenahealth.exercise.workflow;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.dropwizard.core.cli.Command;
@@ -29,6 +31,20 @@ class WorkflowApplicationTest {
 
         Set<String> commands = bootstrap.getCommands().stream().map(Command::getName).collect(Collectors.toSet());
         assertTrue(commands.containsAll(Set.of("worker", "db")), "commands: " + commands);
+    }
+
+    @Test
+    void buildsItsServicesWhenItRuns() {
+        Services services = APP.<WorkflowApplication>getApplication().services();
+
+        assertNotNull(services.store());
+        assertNotNull(services.workSource());
+        assertNotNull(services.stepHandlers());
+    }
+
+    @Test
+    void servicesAreUnavailableBeforeItRuns() {
+        assertThrows(IllegalStateException.class, () -> new WorkflowApplication().services());
     }
 
     @Test

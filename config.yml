@@ -32,6 +32,14 @@ limits:
   maxRetriesCeiling: 20     # highest maxRetries a step may ask for
   maxSleep: 1 minute        # longest a sleep step may wait
 
+# How a worker process runs steps (used by the worker command only).
+worker:
+  id: ${WORKER_ID:-}                      # empty: host name plus a random suffix
+  concurrency: ${WORKER_CONCURRENCY:-4}   # steps run at the same time
+  pollInterval: 500 milliseconds          # wait between looks for work when idle
+  errorBackoff: 5 seconds                 # wait when the database can't be reached
+  shutdownGracePeriod: 8 seconds          # running steps may finish this long on shutdown
+
 logging:
   level: INFO
   loggers:
