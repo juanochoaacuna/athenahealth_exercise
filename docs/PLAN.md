@@ -171,7 +171,7 @@ A dependency listed twice is only a warning. Disconnected graphs are allowed. Em
 
 ```mermaid
 flowchart LR
-    client([Client / demo script])
+    client([Client: curl, browser client, scripts])
 
     subgraph engine[Workflow engine]
         api[API service<br/>stateless]
@@ -303,16 +303,18 @@ sequenceDiagram
 
 | Service | Containers | What it does | Lifetime |
 |---|---|---|---|
-| `db` | 1 | PostgreSQL, image pinned to `postgres:19.0` (never `latest`). Data lives on a named volume, so it survives `down` and `up`. Its port is published to the host on a non-default port, so reviewers can inspect state with any SQL client. | Long-running, with a health check |
+| `db` | 1 | PostgreSQL, image pinned to `postgres:19.0` (never `latest`). Data lives on a named volume, so it survives `down` and `up`. Its port is published to the host as `localhost:15432`, so reviewers can inspect state with any SQL client. | Long-running, with a health check |
 | `migrate` | 1 | Runs the schema migration once, then exits. Nothing else does schema setup. | One-shot |
-| `api` | 1 | Stateless HTTP API on `localhost:8080`. | Long-running |
-| `worker` | 1 by default | Claims, runs and reports steps. Worker id is the container hostname. | Long-running, drains gracefully on stop |
+| `api` | 1 | Stateless HTTP API on `localhost:8080`; admin port (`/healthcheck`) on `localhost:8081`. | Long-running, with a health check |
+| `worker` | 1 by default | Claims, runs and reports steps. Worker id is the container hostname plus a random suffix. | Long-running, drains gracefully on stop |
 
 That makes 4 containers, one of which exits after the migration.
 
 - **Startup order:** `db` healthy → `migrate` completes successfully → `api` and `worker` start.
 - **Worker count:** set only by Compose. Milestone 0 runs a single worker. Multiple workers (`docker compose up --scale worker=N`) come with the later milestones.
-- **Demo:** an opt-in `demo` profile (`docker compose --profile demo up`) adds a one-shot container that submits the sample workflows and prints their outcomes. A plain `up` just starts the system.
+- **One image:** a multi-stage `Dockerfile` builds the jar from source (tests skipped; they need Docker themselves) and runs it on a JRE as a non-root user. `migrate`, `api` and `worker` run that same image with different commands; `migrate` builds it.
+- **Samples and demos:** sample workflows live in `samples/` and are submitted with `curl`. `scripts/crash-demo.sh` kills the worker mid-step and shows the recovery. A browser client (M0 commit 12) replaces the previously planned `demo` profile.
+- **No automatic restarts** in M0, so the crash demo controls when the worker comes back. Workers have no health check yet (they serve no HTTP); see 5.4.
 
 Failure scenarios map to compose commands, to be scripted as the milestones land:
 
@@ -333,15 +335,12 @@ Every resource the system consumes has an explicit, configurable limit. Limits l
 
 | Setting | What it bounds | Default |
 |---|---|---|
-| `WORKER_CONCURRENCY` | Steps a single worker runs in parallel. This also lets a single worker run independent branches in parallel. | 4 |
-| `POLL_INTERVAL_MIN` / `POLL_INTERVAL_MAX` | How often an idle worker polls (it backs off toward the max while idle, and resets when it finds work) | 200 ms / 5 s |
-| `LEASE_DURATION` | How long a claimed step survives without renewal. Renewed every third of the lease. | 10 s *(decided)* |
-| `STORE_POOL_SIZE` | State store connections per process | `WORKER_CONCURRENCY + 2` for workers, 10 for the API |
+| `DB_POOL_SIZE` (`database.maxSize`) | Database connections per process | 10 |
 | `limits.maxStepsPerWorkflow` | Size of a submitted DAG | 100 |
 | `limits.maxPayloadSize` | Size of a step's input (and later its output), as serialized JSON | 64 KiB |
 | `limits.maxRetriesCeiling` | Upper bound on any step's `maxRetries` | 20 |
 | `limits.maxSleep` | Longest a `sleep` step may wait | 1 minute |
-| `worker.concurrency` | Steps one worker runs at once (env `WORKER_CONCURRENCY`) | 4 |
+| `worker.concurrency` | Steps one worker runs at once (env `WORKER_CONCURRENCY`). This also lets a single worker run independent branches in parallel. | 4 |
 | `worker.pollInterval` / `worker.errorBackoff` | Idle wait / wait after a database error | 500 ms / 5 s |
 | `worker.shutdownGracePeriod` | Time running steps get to finish on shutdown | 8 s |
 | `worker.leaseDuration` / `worker.renewInterval` | How long a claim reserves a step unless renewed / how often leases are renewed and expired ones recovered (at most half the lease) | 10 s / 3 s |
@@ -351,7 +350,7 @@ Every resource the system consumes has an explicit, configurable limit. Limits l
 **Decided: the number of workers is a deployment concern.** It is set only by Compose (`replicas`, or `docker compose up --scale worker=N`), and the system doesn't enforce a limit of its own.
 
 The operator keeps the following in mind when scaling, since every worker costs the database resources even when idle:
-- **Connections.** Total connections ≈ `workers × STORE_POOL_SIZE(worker) + API pool`, and must stay under the database's connection limit.
+- **Connections.** Total connections ≈ `(workers + API processes) × DB_POOL_SIZE`, and must stay under the database's connection limit.
 - **Query load.** Claim queries grow with workers × poll rate.
 - **Lock contention.** More workers competing for the same few ready steps add contention without adding throughput.
 
@@ -373,7 +372,7 @@ The operator keeps the following in mind when scaling, since every worker costs 
   - The API returns a clear "unavailable" error instead of hanging.
   - Nothing is lost, and work resumes when the store returns.
 - **Graceful shutdown.** On shutdown a worker stops claiming, finishes in-flight steps within a grace period, and then interrupts the rest, leaving them `RUNNING`. Their leases are no longer renewed, so they expire and the work is retried (at-least-once), exactly as if the worker had been killed.
-- **Health checks.** The API and workers both report liveness and readiness. A worker is ready when the store is reachable.
+- **Health checks.** The API reports health on its admin port (`/healthcheck`, including the database), and Compose uses it. Workers serve no HTTP, so they have no health check yet; adding one is left for a later milestone.
 - **Startup in any order.** Processes wait for the store to become available. Schema setup happens once, in the migration operation, and is idempotent.
 - **Everything bounded inside a process.** Retries, backoff, payloads, DAG size, per-worker concurrency and connections all have caps. No unbounded in-memory queues. (The number of workers is bounded by deployment, see 5.2.)
 - **Store high availability** is out of scope (assumption 6). The path is a replicated store with automatic failover. Leases survive a failover if the lease is longer than the failover time.
@@ -402,9 +401,11 @@ Expected commit sequence:
 10. API: submit, get (with steps), list, execution history, manual retry, health. Error mapping (validation, not found, conflict, store unavailable).
 11. Packaging:
     - container image;
-    - Compose file as described in 4.6 (`db` with a published port, a one-shot `migrate`, `api`, one `worker`, and the opt-in `demo` profile);
-    - sample workflows: sequential, parallel, retry, and failure followed by a manual retry.
-12. README and DESIGN.md brought up to date for M0.
+    - Compose file as described in 4.6 (`db` with a published port, a one-shot `migrate`, `api`, one `worker`);
+    - sample workflows: sequential, parallel, retry, failure followed by a manual retry, and a long-running step;
+    - `scripts/crash-demo.sh`: kill the worker mid-step, restart it, show the recovery.
+12. Browser client: a simple page that submits user-provided or sample workflows through the API and shows their progress. To be brainstormed.
+13. README and DESIGN.md brought up to date for M0.
 
 **Done when** `docker compose up` on a fresh clone, with one worker:
 - runs every sample workflow to its expected outcome, including the brief's A → B, C → D → E example with B and C in parallel;
@@ -500,7 +501,7 @@ Decided in review on 2026-11-25.
 | 7 | Number of workers | Set only by Compose (replicas / `--scale`). | 5.2, 4.6 |
 | 8 | Schema setup | A dedicated migration operation, run once by a one-shot `migrate` container. Other processes don't set up the schema. | 4.6, M0 |
 | 9 | Scope of the first milestone | M0 makes the whole system work with a single worker. Multiple workers are left to subsequent milestones, to be detailed later. Compose runs one worker by default. | Section 6, 4.6 |
-| 10 | Demo container | Opt-in through a `demo` compose profile. | 4.6 |
+| 10 | Demo container | ~~Opt-in through a `demo` compose profile.~~ Superseded by 58: no demo container; a browser client instead. | 4.6 |
 | 11 | Database port | Published to the host (on a non-default port) for inspection. | 4.6 |
 | 12 | Definition format and validation | Steps as a list. UUID step ids. `input` is any JSON object. `retry` is optional with defaults. Unknown fields are ignored. Immutable records, plus a `DefinitionValidator` class that reports all problems at once and names each cycle. Duplicate dependencies only warn; self-dependency gets its own error; disconnected graphs allowed; empty workflows rejected; name required, not unique. | 3.6 |
 | 13 | Step types | A hard-coded `StepType` enum (`echo`, `sleep`, `flaky`, `aggregate`). Adding a type means changing code. | 3.6 |
@@ -544,3 +545,9 @@ Decided in review on 2026-11-25.
 | 51 | API objects | Separate response records in an `api` package (`WorkflowSummary`, `WorkflowDetails`, `StepView`, `ExecutionView`, `WorkflowPage`, `ApiError`), so the JSON contract is independent of the store's Jdbi-annotated records. Times are ISO-8601 strings. | M0 commit 10 |
 | 52 | Listing | Newest first; `limit` 1–100 (default 20), `offset` ≥ 0; `{items, limit, offset, hasMore}`, with `hasMore` from fetching one extra row. No status filter yet. | M0 commit 10 |
 | 53 | Deferred API features | Idempotency keys on submit and a total request size cap: out of scope, recorded as nice to have (section 9). | Section 9 |
+| 54 | Image | Multi-stage `Dockerfile`: `maven:3.9.11-eclipse-temurin-21` builds the jar (dependencies in their own cached layer, tests skipped), `eclipse-temurin:21.0.8_9-jre` runs it as a non-root user with `config.yml` baked in. A fresh clone needs only Docker. | 4.6, M0 commit 11 |
+| 55 | Compose wiring | `compose.yaml`: one shared image (built by `migrate`, used by `api` and `worker`), configured by environment variables. `db` health-checked and published on 15432; `migrate` after `db` is healthy; `api` (8080, admin 8081, health-checked) and `worker` after `migrate` succeeds. Worker id from the hostname; 10 s stop timeout for the 8 s grace period. No automatic restarts. | 4.6, M0 commit 11 |
+| 56 | Sample workflows | JSON files in `samples/`: sequential, the brief's parallel example, retry, fail-then-manual-retry, and a long-running step for the crash demo. A unit test keeps them valid; an end-to-end test runs 01–04 to their expected outcomes through the API. | M0 commit 11 |
+| 57 | Crash demo | `scripts/crash-demo.sh` (needs only `curl` and Docker Compose): submits the long-running sample, kills the worker with SIGKILL mid-step, restarts it, and prints the history (`ABANDONED`, then `COMPLETED`). | M0 commit 11 |
+| 58 | Demo client | No `demo` profile or container. A browser client that submits user-provided or sample workflows through the API becomes M0 commit 12; README/DESIGN move to commit 13. | 4.6, section 6 |
+| 59 | Pool size and worker health | `database.maxSize` from `DB_POOL_SIZE` (default 10). Worker health checks are left for later. | 5.1, 5.4 |

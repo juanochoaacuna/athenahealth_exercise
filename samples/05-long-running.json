@@ -1,0 +1,8 @@
+{
+  "name": "long running: a 30 s step, for the crash demo",
+  "steps": [
+    {"id": "00000000-0000-0000-0000-00000000000a", "type": "sleep", "input": {"millis": 30000}},
+    {"id": "00000000-0000-0000-0000-00000000000b", "type": "echo", "input": {"stage": "after the long step"},
+     "dependsOn": ["00000000-0000-0000-0000-00000000000a"]}
+  ]
+}

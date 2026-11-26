@@ -1,0 +1,9 @@
+{
+  "name": "retry: a flaky step fails twice, then succeeds",
+  "steps": [
+    {"id": "00000000-0000-0000-0000-00000000000a", "type": "flaky", "input": {"failTimes": 2},
+     "retry": {"maxRetries": 3, "initialBackoffMs": 500, "maxBackoffMs": 5000, "multiplier": 2.0}},
+    {"id": "00000000-0000-0000-0000-00000000000b", "type": "echo", "input": {"stage": "after the flaky step"},
+     "dependsOn": ["00000000-0000-0000-0000-00000000000a"]}
+  ]
+}

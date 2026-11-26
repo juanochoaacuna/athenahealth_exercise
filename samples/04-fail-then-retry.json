@@ -1,0 +1,9 @@
+{
+  "name": "fail then retry: runs out of retries; a manual retry finishes it",
+  "steps": [
+    {"id": "00000000-0000-0000-0000-00000000000a", "type": "flaky", "input": {"failTimes": 3},
+     "retry": {"maxRetries": 1, "initialBackoffMs": 500, "maxBackoffMs": 500, "multiplier": 1.0}},
+    {"id": "00000000-0000-0000-0000-00000000000b", "type": "echo", "input": {"stage": "after the flaky step"},
+     "dependsOn": ["00000000-0000-0000-0000-00000000000a"]}
+  ]
+}

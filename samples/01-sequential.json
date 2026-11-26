@@ -1,0 +1,10 @@
+{
+  "name": "sequential: fetch, transform, publish",
+  "steps": [
+    {"id": "00000000-0000-0000-0000-00000000000a", "type": "echo", "input": {"stage": "fetch", "records": 3}},
+    {"id": "00000000-0000-0000-0000-00000000000b", "type": "aggregate",
+     "dependsOn": ["00000000-0000-0000-0000-00000000000a"]},
+    {"id": "00000000-0000-0000-0000-00000000000c", "type": "aggregate",
+     "dependsOn": ["00000000-0000-0000-0000-00000000000b"]}
+  ]
+}

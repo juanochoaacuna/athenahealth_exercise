@@ -1,0 +1,5 @@
+# Only pom.xml, src/ and config.yml are needed to build the image.
+*
+!pom.xml
+!src/
+!config.yml

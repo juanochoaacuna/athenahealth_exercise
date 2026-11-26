@@ -22,7 +22,7 @@ database:
   # Open connections lazily, so a process can start before the database is reachable.
   initialSize: 0
   minSize: 0
-  maxSize: 10
+  maxSize: ${DB_POOL_SIZE:-10}       # connections per process
   validationQuery: "/* workflow-engine health check */ SELECT 1"
 
 # Bounds on what a submitted workflow may contain.

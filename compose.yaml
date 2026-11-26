@@ -1,0 +1,75 @@
+# The whole system on one machine: docker compose up --build
+#
+#   db       PostgreSQL, the state store and work queue. Published on localhost:15432 for inspection.
+#   migrate  applies the schema once, then exits. Nothing starts until it has succeeded.
+#   api      the HTTP API on localhost:8080 (admin and /healthcheck on localhost:8081).
+#   worker   runs workflow steps. One by default; the number of workers is set only here.
+#
+# Data survives "docker compose down" (named volume); "down -v" deletes it.
+
+# Settings shared by the services that run the engine. They all run the same image, built once by "migrate".
+x-app: &app
+  image: workflow-engine:local
+  pull_policy: never   # built locally, never pulled
+  environment: &app-env
+    DB_URL: jdbc:postgresql://db:5432/workflow
+    DB_USER: workflow
+    DB_PASSWORD: workflow
+
+services:
+  db:
+    image: postgres:19.0
+    environment:
+      POSTGRES_DB: workflow
+      POSTGRES_USER: workflow
+      POSTGRES_PASSWORD: workflow
+    ports:
+      - "15432:5432"
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U workflow -d workflow"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    <<: *app
+    build: .
+    pull_policy: build
+    command: ["db", "migrate", "/app/config.yml"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *app
+    command: ["server", "/app/config.yml"]
+    ports:
+      - "8080:8080"
+      - "8081:8081"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8081/healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  worker:
+    <<: *app
+    command: ["worker", "/app/config.yml"]
+    environment:
+      <<: *app-env
+      WORKER_CONCURRENCY: "4"
+      # WORKER_ID unset: each worker is named after its container's hostname plus a random suffix.
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    # Room for worker.shutdownGracePeriod (8 s) before Docker kills it.
+    stop_grace_period: 10s
+
+volumes:
+  db-data:

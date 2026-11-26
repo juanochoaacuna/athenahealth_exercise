@@ -1,6 +1,7 @@
 package com.athenahealth.exercise.workflow.api;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.athenahealth.exercise.workflow.Services;
 import com.athenahealth.exercise.workflow.WorkerConfiguration;
@@ -17,6 +18,9 @@ import io.dropwizard.util.Duration;
 import jakarta.ws.rs.client.Entity;
 import jakarta.ws.rs.client.WebTarget;
 import jakarta.ws.rs.core.Response;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -43,6 +47,7 @@ class ApiEndToEndTest {
         PostgresTestDatabase.truncateAll();
         WorkerConfiguration config = new WorkerConfiguration();
         config.setId("api-e2e-worker");
+        config.setConcurrency(8);
         config.setPollInterval(Duration.milliseconds(50));
         config.setRenewInterval(Duration.milliseconds(500));
         Services services = APP.<WorkflowApplication>getApplication().services();
@@ -67,16 +72,15 @@ class ApiEndToEndTest {
                 """.formatted(A, B, A)));
         assertEquals(201, submitted.getStatus());
         WebTarget workflow = APP.client().target(submitted.getLocation());
+        submitted.close();
 
         JsonNode failed = awaitStatus(workflow, "FAILED");
         assertEquals("step " + A + ": PlannedFailureException: planned failure on attempt 2 of the first 3",
                 failed.get("error").asText());
         assertEquals("PENDING", failed.get("steps").get(1).get("status").asText(), "B never started");
 
-        Response retried = workflow.path("retry").request().post(Entity.json(""));
-        assertEquals(200, retried.getStatus());
-        assertEquals(409, workflow.path("retry").request().post(Entity.json("")).getStatus(),
-                "no longer FAILED, so not retryable again");
+        assertEquals(200, retry(workflow));
+        assertEquals(409, retry(workflow), "no longer FAILED, so not retryable again");
 
         JsonNode completed = awaitStatus(workflow, "COMPLETED");
         JsonNode stepA = completed.get("steps").get(0);
@@ -92,12 +96,59 @@ class ApiEndToEndTest {
         assertEquals(List.of("retry me"), page.get("items").findValuesAsText("name"));
     }
 
+    @Test
+    void theSampleWorkflowsReachTheirExpectedOutcomes() throws Exception {
+        WebTarget sequential = submitSample("01-sequential.json");
+        WebTarget parallel = submitSample("02-parallel.json");
+        WebTarget retry = submitSample("03-retry.json");
+        WebTarget failThenRetry = submitSample("04-fail-then-retry.json");
+
+        JsonNode first = awaitStatus(sequential, "COMPLETED");
+        assertEquals(3, first.get("steps").get(0).get("output").get("records").asInt());
+        assertEquals(1, first.get("steps").get(2).get("output").get("count").asInt(), "C aggregates B's output");
+
+        JsonNode second = awaitStatus(parallel, "COMPLETED");
+        JsonNode b = second.get("steps").get(1);
+        JsonNode c = second.get("steps").get(2);
+        assertTrue(time(b, "startedAt").isBefore(time(c, "finishedAt"))
+                        && time(c, "startedAt").isBefore(time(b, "finishedAt")),
+                "B and C overlap: " + b + " / " + c);
+        assertEquals(2, second.get("steps").get(3).get("output").get("count").asInt());
+
+        JsonNode third = awaitStatus(retry, "COMPLETED");
+        assertEquals(3, third.get("steps").get(0).get("attempts").asInt());
+
+        awaitStatus(failThenRetry, "FAILED");
+        assertEquals(200, retry(failThenRetry));
+        JsonNode fourth = awaitStatus(failThenRetry, "COMPLETED");
+        assertEquals(4, fourth.get("steps").get(0).get("attempts").asInt());
+    }
+
+    private WebTarget submitSample(String file) throws Exception {
+        String json = Files.readString(Path.of("samples", file));
+        try (Response response = workflows().request().post(Entity.json(json))) {
+            assertEquals(201, response.getStatus(), file);
+            return APP.client().target(response.getLocation());
+        }
+    }
+
+    /** Posts a manual retry; the response is closed, so its connection goes back to the client's pool. */
+    private static int retry(WebTarget workflow) {
+        try (Response response = workflow.path("retry").request().post(Entity.json(""))) {
+            return response.getStatus();
+        }
+    }
+
+    private static Instant time(JsonNode step, String field) {
+        return Instant.parse(step.get(field).asText());
+    }
+
     private WebTarget workflows() {
         return APP.client().target("http://localhost:%d/api/v1/workflows".formatted(APP.getLocalPort()));
     }
 
     private static JsonNode awaitStatus(WebTarget workflow, String status) throws InterruptedException {
-        long deadline = System.nanoTime() + java.time.Duration.ofSeconds(20).toNanos();
+        long deadline = System.nanoTime() + java.time.Duration.ofSeconds(30).toNanos();
         while (true) {
             JsonNode body = workflow.request().get(JsonNode.class);
             if (status.equals(body.get("status").asText())) {
