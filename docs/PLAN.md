@@ -305,7 +305,7 @@ sequenceDiagram
 |---|---|---|---|
 | `db` | 1 | PostgreSQL, image pinned to `postgres:19.0` (never `latest`). Data lives on a named volume, so it survives `down` and `up`. Its port is published to the host as `localhost:15432`, so reviewers can inspect state with any SQL client. | Long-running, with a health check |
 | `migrate` | 1 | Runs the schema migration once, then exits. Nothing else does schema setup. | One-shot |
-| `api` | 1 | Stateless HTTP API on `localhost:8080`; admin port (`/healthcheck`) on `localhost:8081`. | Long-running, with a health check |
+| `api` | 1 | Stateless HTTP API on `localhost:8080/api/v1`, and the browser client at `localhost:8080/`; admin port (`/healthcheck`) on `localhost:8081`. | Long-running, with a health check |
 | `worker` | 1 by default | Claims, runs and reports steps. Worker id is the container hostname plus a random suffix. | Long-running, drains gracefully on stop |
 
 That makes 4 containers, one of which exits after the migration.
@@ -313,7 +313,7 @@ That makes 4 containers, one of which exits after the migration.
 - **Startup order:** `db` healthy → `migrate` completes successfully → `api` and `worker` start.
 - **Worker count:** set only by Compose. Milestone 0 runs a single worker. Multiple workers (`docker compose up --scale worker=N`) come with the later milestones.
 - **One image:** a multi-stage `Dockerfile` builds the jar from source (tests skipped; they need Docker themselves) and runs it on a JRE as a non-root user. `migrate`, `api` and `worker` run that same image with different commands; `migrate` builds it.
-- **Samples and demos:** sample workflows live in `samples/` and are submitted with `curl`. `scripts/crash-demo.sh` kills the worker mid-step and shows the recovery. A browser client (M0 commit 12) replaces the previously planned `demo` profile.
+- **Samples and demos:** sample workflows live in `samples/` and are submitted with `curl`. `scripts/crash-demo.sh` kills the worker mid-step and shows the recovery. The browser client at `localhost:8080/` (M0 commit 12) replaces the previously planned `demo` profile.
 - **No automatic restarts** in M0, so the crash demo controls when the worker comes back. Workers have no health check yet (they serve no HTTP); see 5.4.
 
 Failure scenarios map to compose commands, to be scripted as the milestones land:
@@ -404,7 +404,7 @@ Expected commit sequence:
     - Compose file as described in 4.6 (`db` with a published port, a one-shot `migrate`, `api`, one `worker`);
     - sample workflows: sequential, parallel, retry, failure followed by a manual retry, and a long-running step;
     - `scripts/crash-demo.sh`: kill the worker mid-step, restart it, show the recovery.
-12. Browser client: a simple page that submits user-provided or sample workflows through the API and shows their progress. To be brainstormed.
+12. Browser client, served by the API process at `/`: submit user-provided or sample workflows, list them, and watch one run (steps table, execution timeline, history, manual retry).
 13. README and DESIGN.md brought up to date for M0.
 
 **Done when** `docker compose up` on a fresh clone, with one worker:
@@ -467,6 +467,7 @@ Tests that depend on timing use short leases and backoffs, and poll for outcomes
 Not yet settled. Candidates to defer, roughly in the order we'd pick them up if time allows:
 
 - Cancel running workflows (optional in the brief).
+- Drawing the workflow's dependency graph in the browser client (e.g. a layered SVG layout, or Mermaid bundled into the jar).
 - Step timeouts (partly follows from leases).
 - Observability: metrics and structured logs.
 - Retry jitter.
@@ -551,3 +552,8 @@ Decided in review on 2026-11-25.
 | 57 | Crash demo | `scripts/crash-demo.sh` (needs only `curl` and Docker Compose): submits the long-running sample, kills the worker with SIGKILL mid-step, restarts it, and prints the history (`ABANDONED`, then `COMPLETED`). | M0 commit 11 |
 | 58 | Demo client | No `demo` profile or container. A browser client that submits user-provided or sample workflows through the API becomes M0 commit 12; README/DESIGN move to commit 13. | 4.6, section 6 |
 | 59 | Pool size and worker health | `database.maxSize` from `DB_POOL_SIZE` (default 10). Worker health checks are left for later. | 5.1, 5.4 |
+| 60 | Browser client hosting | Served by the `api` process from `src/main/resources/assets` with Dropwizard's assets bundle, at `/`. Same origin as the API, so no CORS. The API moves to the `/api/*` mount (resource at `/v1/workflows`), so every API URL is unchanged. | 4.6, M0 commit 12 |
+| 61 | Browser client technology | Plain HTML, CSS and JavaScript: no framework, no build step, no runtime downloads. | M0 commit 12 |
+| 62 | Browser client features | Submit (JSON editor, sample picker, `422` errors listed by path), paged workflow list with auto-refresh, and a workflow view refreshed every second until it finishes: steps table, execution timeline (one bar per attempt on a shared time axis), history, and a Retry button for `FAILED` workflows. No dependency graph drawing (section 9). | M0 commit 12 |
+| 63 | Samples in the client | Maven copies `samples/*.json` into the jar's assets at build time and generates `samples/index.json` listing them; `samples/` stays the single source. | M0 commit 12 |
+| 64 | Client safety and tests | User-provided values are only inserted as text, never as HTML. No authentication. Java tests check the page, its files and the samples are served and the API still answers under `/api`; the JavaScript itself has no automated tests (browser automation is out of scope). | M0 commit 12 |

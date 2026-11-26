@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Workflow Engine</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <h1>Workflow Engine</h1>
+    <span class="subtitle">submit workflows and watch them run</span>
+  </header>
+
+  <main>
+    <section class="column" id="left">
+      <div class="panel">
+        <h2>New workflow</h2>
+        <label for="sample">Start from</label>
+        <select id="sample">
+          <option value="">Empty template</option>
+        </select>
+        <label for="definition">Definition (JSON)</label>
+        <textarea id="definition" spellcheck="false" rows="16"></textarea>
+        <div class="actions">
+          <button id="submit" type="button">Submit</button>
+        </div>
+        <div id="submit-result" class="message" hidden></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-title">
+          <h2>Workflows</h2>
+          <div class="pager">
+            <button id="newer" type="button" class="secondary" disabled>Newer</button>
+            <button id="older" type="button" class="secondary" disabled>Older</button>
+          </div>
+        </div>
+        <table class="list">
+          <thead><tr><th>Name</th><th>Status</th><th>Created</th></tr></thead>
+          <tbody id="workflows"></tbody>
+        </table>
+        <div id="list-error" class="message error" hidden></div>
+      </div>
+    </section>
+
+    <section class="column" id="right">
+      <div class="panel" id="details">
+        <p class="placeholder">Select a workflow, or submit one, to see it run.</p>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

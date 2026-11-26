@@ -9,6 +9,7 @@ import com.athenahealth.exercise.workflow.store.jdbi.JdbiSupport;
 import com.athenahealth.exercise.workflow.store.jdbi.JdbiWorkflowStore;
 import com.athenahealth.exercise.workflow.work.jdbi.JdbiWorkSource;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import io.dropwizard.assets.AssetsBundle;
 import io.dropwizard.configuration.EnvironmentVariableSubstitutor;
 import io.dropwizard.configuration.SubstitutingSourceProvider;
 import io.dropwizard.core.Application;
@@ -22,12 +23,16 @@ import org.jdbi.v3.core.Jdbi;
 /**
  * Entry point. One artifact, several commands:
  * <ul>
- *   <li>{@code server}: the HTTP API ({@link WorkflowResource}, under {@code /api/v1});</li>
+ *   <li>{@code server}: the HTTP API ({@link WorkflowResource}, under {@code /api/v1}) and the browser client
+ *       at {@code /};</li>
  *   <li>{@code worker}: executes workflow steps ({@link WorkerCommand});</li>
  *   <li>{@code db migrate}: applies the schema ({@link MigrationsBundle}).</li>
  * </ul>
  */
 public class WorkflowApplication extends Application<WorkflowConfiguration> {
+
+    /** Where the HTTP API is mounted. Everything else is the browser client's static files. */
+    public static final String API_URL_PATTERN = "/api/*";
 
     /** Name of the database health check, as reported on the admin {@code /healthcheck} endpoint. */
     public static final String DATABASE_HEALTH_CHECK = "postgresql";
@@ -59,6 +64,8 @@ public class WorkflowApplication extends Application<WorkflowConfiguration> {
             }
         });
         bootstrap.addCommand(new WorkerCommand(this));
+        // The browser client: src/main/resources/assets, served at /.
+        bootstrap.addBundle(new AssetsBundle("/assets", "/", "index.html", "browser-client"));
     }
 
     @Override
@@ -73,6 +80,7 @@ public class WorkflowApplication extends Application<WorkflowConfiguration> {
                 StepHandlerRegistry.defaults(configuration.getLimits()));
 
         // Only served by the server command; other commands build the same environment but serve nothing.
+        environment.jersey().setUrlPattern(API_URL_PATTERN); // so / is free for the browser client
         DefinitionValidator validator = new DefinitionValidator(
                 configuration.getLimits(), environment.getObjectMapper(), services.stepHandlers());
         environment.jersey().register(new WorkflowResource(services.store(), validator));

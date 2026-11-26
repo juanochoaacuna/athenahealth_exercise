@@ -25,10 +25,11 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * The workflow API, version 1. Stateless: everything is read from and written to the {@link WorkflowStore}; workers
+ * The workflow API, version 1, at {@code /api/v1/workflows} (the API is mounted under {@code /api}; see
+ * {@link com.athenahealth.exercise.workflow.WorkflowApplication#API_URL_PATTERN}). Stateless: everything is read from and written to the {@link WorkflowStore}; workers
  * pick submitted and retried workflows up from there.
  */
-@Path("/api/v1/workflows")
+@Path("/v1/workflows")
 @Produces(MediaType.APPLICATION_JSON)
 public final class WorkflowResource {
 

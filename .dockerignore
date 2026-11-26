@@ -1,5 +1,6 @@
-# Only pom.xml, src/ and config.yml are needed to build the image.
+# Only pom.xml, src/, samples/ (bundled into the browser client) and config.yml are needed to build the image.
 *
 !pom.xml
 !src/
+!samples/
 !config.yml

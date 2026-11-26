@@ -30,7 +30,10 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
-/** The HTTP API over an in-memory store: status codes, body shapes and validation. */
+/**
+ * The HTTP API over an in-memory store: status codes, body shapes and validation. The resource is tested on its own,
+ * so its paths lack the {@code /api} prefix the application mounts it under.
+ */
 @ExtendWith(DropwizardExtensionsSupport.class)
 class WorkflowResourceTest {
 
@@ -57,7 +60,7 @@ class WorkflowResourceTest {
             assertEquals(201, response.getStatus());
             JsonNode body = response.readEntity(JsonNode.class);
             String id = body.get("id").asText();
-            assertTrue(response.getLocation().getPath().endsWith("/api/v1/workflows/" + id), response.getLocation().toString());
+            assertTrue(response.getLocation().getPath().endsWith("/v1/workflows/" + id), response.getLocation().toString());
             assertEquals("two steps", body.get("name").asText());
             assertEquals("PENDING", body.get("status").asText());
             assertTrue(body.get("createdAt").isTextual(), "times are ISO-8601 strings: " + body.get("createdAt"));
@@ -282,7 +285,7 @@ class WorkflowResourceTest {
     // --- helpers ---
 
     private WebTarget workflows() {
-        return resources.target("/api/v1/workflows");
+        return resources.target("/v1/workflows");
     }
 
     private Response submit(String json) {

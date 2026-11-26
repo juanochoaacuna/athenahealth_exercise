@@ -8,6 +8,7 @@ WORKDIR /build
 COPY pom.xml .
 RUN mvn -B -q dependency:go-offline
 COPY src ./src
+COPY samples ./samples
 RUN mvn -B -q package -DskipTests
 
 # --- runtime: just a JRE and the jar, running as an unprivileged user ---

@@ -62,6 +62,11 @@
             <artifactId>dropwizard-migrations</artifactId>
         </dependency>
         <dependency>
+            <!-- Serves the browser client (src/main/resources/assets) at / -->
+            <groupId>io.dropwizard</groupId>
+            <artifactId>dropwizard-assets</artifactId>
+        </dependency>
+        <dependency>
             <!-- PostgreSQL types for Jdbi: uuid, jsonb, arrays. -->
             <groupId>org.jdbi</groupId>
             <artifactId>jdbi3-postgres</artifactId>
@@ -97,7 +102,47 @@
 
     <build>
         <finalName>workflow-engine</finalName>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+            <resource>
+                <!-- The sample workflows, also offered by the browser client at /samples/<file>. -->
+                <directory>samples</directory>
+                <targetPath>assets/samples</targetPath>
+                <includes>
+                    <include>*.json</include>
+                </includes>
+            </resource>
+        </resources>
         <plugins>
+            <plugin>
+                <!-- Lists the sample files in assets/samples/index.json, so the browser client knows what to offer. -->
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
+                <version>3.1.0</version>
+                <executions>
+                    <execution>
+                        <id>index-samples</id>
+                        <phase>process-resources</phase>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                        <configuration>
+                            <target>
+                                <pathconvert property="samples.list" pathsep="&quot;, &quot;">
+                                    <sort>
+                                        <fileset dir="${project.basedir}/samples" includes="*.json"/>
+                                    </sort>
+                                    <flattenmapper/>
+                                </pathconvert>
+                                <echo file="${project.build.outputDirectory}/assets/samples/index.json"
+                                      message="[&quot;${samples.list}&quot;]${line.separator}"/>
+                            </target>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
