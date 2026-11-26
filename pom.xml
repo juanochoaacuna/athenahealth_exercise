@@ -17,6 +17,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <dropwizard.version>5.0.2</dropwizard.version>
         <postgresql.version>42.7.15</postgresql.version>
+        <testcontainers.version>2.0.5</testcontainers.version>
         <main.class>com.athenahealth.exercise.workflow.WorkflowApplication</main.class>
     </properties>
 
@@ -37,6 +38,13 @@
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
+            <dependency>
+                <groupId>org.testcontainers</groupId>
+                <artifactId>testcontainers-bom</artifactId>
+                <version>${testcontainers.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
         </dependencies>
     </dependencyManagement>
 
@@ -54,6 +62,16 @@
             <artifactId>dropwizard-migrations</artifactId>
         </dependency>
         <dependency>
+            <!-- PostgreSQL types for Jdbi: uuid, jsonb, arrays. -->
+            <groupId>org.jdbi</groupId>
+            <artifactId>jdbi3-postgres</artifactId>
+        </dependency>
+        <dependency>
+            <!-- @Json binding/mapping of JSON columns through Jackson. -->
+            <groupId>org.jdbi</groupId>
+            <artifactId>jdbi3-jackson2</artifactId>
+        </dependency>
+        <dependency>
             <groupId>org.postgresql</groupId>
             <artifactId>postgresql</artifactId>
             <version>${postgresql.version}</version>
@@ -67,6 +85,12 @@
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <!-- Real PostgreSQL in Docker for data-layer tests. Docker is required to build. -->
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers-postgresql</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>

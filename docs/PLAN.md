@@ -196,11 +196,14 @@ flowchart LR
 
 ### 4.2 Data model
 
+The target model. Tables and columns arrive with the commit that first needs them (commit 3 creates `WORKFLOW`, `STEP` without the attempt/lease/output columns, and `STEP_DEPENDENCY`).
+
 ```mermaid
 erDiagram
     WORKFLOW ||--|{ STEP : contains
     STEP ||--o{ STEP_EXECUTION : "attempted as"
-    STEP }o--o{ STEP : "depends on"
+    STEP ||--o{ STEP_DEPENDENCY : "depends on"
+    STEP ||--o{ STEP_DEPENDENCY : "is depended on by"
 
     WORKFLOW {
         id id
@@ -217,8 +220,10 @@ erDiagram
         string step_id
         string type
         document input
-        list depends_on
-        document retry_policy
+        int max_retries
+        long initial_backoff_ms
+        long max_backoff_ms
+        double backoff_multiplier
         enum status
         int attempts "lifetime count, doubles as fencing token"
         int round_attempts "reset on manual retry"
@@ -227,6 +232,11 @@ erDiagram
         timestamp lease_expires_at
         document output
         string last_error
+    }
+    STEP_DEPENDENCY {
+        id workflow_id
+        id step_id
+        id depends_on_step_id
     }
     STEP_EXECUTION {
         id workflow_id
@@ -292,7 +302,7 @@ sequenceDiagram
 
 | Service | Containers | What it does | Lifetime |
 |---|---|---|---|
-| `db` | 1 | PostgreSQL. Data lives on a named volume, so it survives `down` and `up`. Its port is published to the host on a non-default port, so reviewers can inspect state with any SQL client. | Long-running, with a health check |
+| `db` | 1 | PostgreSQL, image pinned to `postgres:19.0` (never `latest`). Data lives on a named volume, so it survives `down` and `up`. Its port is published to the host on a non-default port, so reviewers can inspect state with any SQL client. | Long-running, with a health check |
 | `migrate` | 1 | Runs the schema migration once, then exits. Nothing else does schema setup. | One-shot |
 | `api` | 1 | Stateless HTTP API on `localhost:8080`. | Long-running |
 | `worker` | 1 by default | Claims, runs and reports steps. Worker id is the container hostname. | Long-running, drains gracefully on stop |
@@ -373,7 +383,7 @@ Goal: every core capability works end to end with exactly one worker. Multiple w
 Expected commit sequence:
 1. Maven project with a Dropwizard application skeleton: YAML configuration, logging, health check, and the `server` / `worker` / `db migrate` commands.
 2. Workflow definition model and validation (unique ids, known types, existing dependencies, cycle detection, size limits from 5.1).
-3. PostgreSQL schema delivered through the migration command. Persistence for workflows and steps with Jdbi 3.
+3. PostgreSQL schema delivered through the migration command (Liquibase XML changesets). A `WorkflowStore` interface with a Jdbi 3 implementation (`JdbiWorkflowStore`): create, find, list.
 4. The `WorkSource` interface (3.1) and its PostgreSQL implementation.
 5. Built-in step types (echo, sleep, flaky, aggregate) behind a handler interface.
 6. The worker:
@@ -418,7 +428,7 @@ These ship with each commit.
 - API resources and error mapping, using Dropwizard's resource test support.
 
 ### Integration tests
-These run against a real state store in a disposable container.
+These run against a real PostgreSQL (`postgres:19.0`) started by Testcontainers. One container is shared by the whole test run and migrated with the application's own `db migrate` command; tables are truncated before each test. They run in the same phase as unit tests, and **Docker is required**: without it the build fails rather than silently skipping them. The Docker image build skips tests.
 For M0 (single worker):
 - End-to-end DAG execution: sequential, parallel, diamond.
 - Retry with backoff to success; exhaustion to `FAILED`; manual retry to `COMPLETED`.
@@ -442,7 +452,7 @@ Tests that depend on timing use short leases and backoffs, and poll for outcomes
 | Flaky timing-dependent tests | Low confidence, wasted time | Configurable short leases in tests. Poll-until-condition helpers. Deterministic crash simulation (claim without heartbeats) instead of real kills in tests. |
 | Lease length tuned badly | Slow recovery, or false takeovers during pauses | Configurable. Renew at a third of the lease. Workers consider their lease lost slightly before the store does. |
 | Clock skew between nodes | Leases expire early or late | All lease and backoff arithmetic uses the store's clock. Workers only use their own clock conservatively, to self-fence. |
-| Local environment issues (containerised tests on WSL, image pulls) | Blocked verification | Integration tests skip cleanly without Docker. Verify `docker compose up` early (pulled forward if needed). |
+| Local environment issues (containerised tests on WSL, image pulls) | Blocked verification | Database tests fail loudly when Docker is missing, so the gap is never silent. Verify `docker compose up` early (pulled forward if needed). |
 | Polling load on the store | Scalability ceiling | Index the claim query. Poll interval is configurable. Push notifications documented as the next step. |
 
 ## 9. Out of scope (to be decided)
@@ -488,3 +498,9 @@ Decided in review on 2026-11-25.
 | 12 | Definition format and validation | Steps as a list. UUID step ids. `input` is any JSON object. `retry` is optional with defaults. Unknown fields are ignored. Immutable records, plus a `DefinitionValidator` class that reports all problems at once and names each cycle. Duplicate dependencies only warn; self-dependency gets its own error; disconnected graphs allowed; empty workflows rejected; name required, not unique. | 3.6 |
 | 13 | Step types | A hard-coded `StepType` enum (`echo`, `sleep`, `flaky`, `aggregate`). Adding a type means changing code. | 3.6 |
 | 14 | Definition limits | A `limits` section in the YAML config: `maxStepsPerWorkflow`, `maxPayloadSize`, `maxRetriesCeiling`. | 5.1 |
+| 15 | Data-layer boundary | A `WorkflowStore` interface; `JdbiWorkflowStore` (PostgreSQL via Jdbi 3, SQL Object API, `@Json` binding) is one implementation. Domain records carry Jdbi annotations for now rather than separate row classes. | M0 commit 3 |
+| 16 | Schema evolution | Liquibase XML changesets (neutral format), one file per feature. PostgreSQL types where they matter (uuid, jsonb, timestamptz). Each commit adds only the tables/columns it uses. | 4.2, M0 commit 3 |
+| 17 | Schema details | Workflow ids generated by the database. Step key is `(workflow_id, step_id)`. Dependencies in a join table with foreign keys. Retry policy as four columns on `steps`. Input (and later output) as `jsonb`. Timestamps from the database clock. The accepted definition is stored as `jsonb` on `workflows` (duplicated with the step rows, so reads keep the submitted step order). | 4.2 |
+| 18 | Status values | Enforced twice: Java enums (`WorkflowStatus`, `StepStatus`) and `CHECK` constraints in the schema. Which transitions are allowed is enforced by the application. | 4.2 |
+| 19 | Listing | Newest first, simple `limit`/`offset` paging. | M0 commit 3 |
+| 20 | Database tests | Testcontainers, `postgres:19.0` (pinned), one shared container, truncate between tests, not separated from unit tests, build fails without Docker; the image build skips tests. | Section 7 |

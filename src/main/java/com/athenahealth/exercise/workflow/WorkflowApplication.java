@@ -1,6 +1,7 @@
 package com.athenahealth.exercise.workflow;
 
 import com.athenahealth.exercise.workflow.cli.WorkerCommand;
+import com.athenahealth.exercise.workflow.store.jdbi.JdbiSupport;
 import io.dropwizard.configuration.EnvironmentVariableSubstitutor;
 import io.dropwizard.configuration.SubstitutingSourceProvider;
 import io.dropwizard.core.Application;
@@ -9,6 +10,7 @@ import io.dropwizard.core.setup.Environment;
 import io.dropwizard.db.PooledDataSourceFactory;
 import io.dropwizard.jdbi3.JdbiFactory;
 import io.dropwizard.migrations.MigrationsBundle;
+import org.jdbi.v3.core.Jdbi;
 
 /**
  * Entry point. One artifact, several commands:
@@ -50,7 +52,8 @@ public class WorkflowApplication extends Application<WorkflowConfiguration> {
     @Override
     public void run(WorkflowConfiguration configuration, Environment environment) {
         // Building Jdbi registers the connection pool with the lifecycle and a database health check.
-        // Persistence (DAOs) and API resources will be wired to this instance in later commits.
-        new JdbiFactory().build(environment, configuration.getDataSourceFactory(), DATABASE_HEALTH_CHECK);
+        // The store and API resources will be wired to this instance in later commits.
+        Jdbi jdbi = new JdbiFactory().build(environment, configuration.getDataSourceFactory(), DATABASE_HEALTH_CHECK);
+        JdbiSupport.configure(jdbi, environment.getObjectMapper());
     }
 }

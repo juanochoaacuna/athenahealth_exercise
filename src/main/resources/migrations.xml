@@ -1,11 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Schema changelog, applied with: java -jar workflow-engine.jar db migrate config.yml
-  Intentionally empty for now: the schema arrives with the persistence commit.
+  Master schema changelog, applied with: java -jar workflow-engine.jar db migrate config.yml
+  Each feature adds its own file under migrations/, included here in order. Applied changesets are recorded by
+  Liquibase, so running the command again only applies what is new.
 -->
 <databaseChangeLog
         xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
         xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
                             http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <include file="migrations/001-workflows-and-steps.xml" relativeToChangelogFile="true"/>
 </databaseChangeLog>
