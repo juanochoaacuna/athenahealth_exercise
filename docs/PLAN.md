@@ -384,7 +384,7 @@ Expected commit sequence:
 1. Maven project with a Dropwizard application skeleton: YAML configuration, logging, health check, and the `server` / `worker` / `db migrate` commands.
 2. Workflow definition model and validation (unique ids, known types, existing dependencies, cycle detection, size limits from 5.1).
 3. PostgreSQL schema delivered through the migration command (Liquibase XML changesets). A `WorkflowStore` interface with a Jdbi 3 implementation (`JdbiWorkflowStore`): create, find, list.
-4. The `WorkSource` interface (3.1) and its PostgreSQL implementation.
+4. The `WorkSource` interface (3.1) and its PostgreSQL implementation (`JdbiWorkSource`): claim a ready step, complete it with an output, or fail it with an error. Adds step output, error, worker and timestamps, and workflow error and timestamps.
 5. Built-in step types (echo, sleep, flaky, aggregate) behind a handler interface.
 6. The worker:
    - claims ready steps in dependency order;
@@ -504,3 +504,8 @@ Decided in review on 2026-11-25.
 | 18 | Status values | Enforced twice: Java enums (`WorkflowStatus`, `StepStatus`) and `CHECK` constraints in the schema. Which transitions are allowed is enforced by the application. | 4.2 |
 | 19 | Listing | Newest first, simple `limit`/`offset` paging. | M0 commit 3 |
 | 20 | Database tests | Testcontainers, `postgres:19.0` (pinned), one shared container, truncate between tests, not separated from unit tests, build fails without Docker; the image build skips tests. | Section 7 |
+| 21 | `WorkSource` shape | `claim(workerId)` returns one ready step or empty, immediately: the worker polls. `complete(step, output)` and `fail(step, error)` return `false` (changing nothing) when the step is no longer running under that claim. Batch claiming is a later optimisation. | M0 commit 4 |
+| 22 | What a claim carries | An opaque `ClaimedStep` handle: workflow and step ids, type, input, the outputs of the steps it depends on, and the worker id. Fields can be added later without changing `WorkSource`'s methods. | M0 commit 4 |
+| 23 | Claim order and locking | Oldest workflow first, then step id. One SQL statement claims with `FOR UPDATE SKIP LOCKED` and also starts the workflow on its first claim. | M0 commit 4 |
+| 24 | Outcome reporting | `complete`/`fail` lock the workflow row first, so steps finishing at the same moment can't leave the workflow unfinished. Completing the last step completes the workflow. Without retries yet, a failure fails the workflow at once; running siblings may finish. | M0 commit 4 |
+| 25 | Errors and timestamps | Steps store their error; the workflow's error lists every failed step's error, one per line, in failure order. Steps and workflows record `started_at` and `finished_at` from the database clock. | M0 commit 4 |

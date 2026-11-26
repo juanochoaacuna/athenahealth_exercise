@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  What the work source records while steps run: who claimed a step, when it started and finished, its output, and
+  why it failed. Workflows get start/finish times and the errors of their steps.
+-->
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="002-step-execution-state" author="workflow-engine">
+        <comment>Execution state of steps.</comment>
+        <addColumn tableName="steps">
+            <column name="worker_id" type="text" remarks="worker that claimed the step"/>
+            <column name="output" type="jsonb" remarks="result of a completed step"/>
+            <column name="error" type="text" remarks="why the step failed"/>
+            <column name="started_at" type="timestamp with time zone"/>
+            <column name="finished_at" type="timestamp with time zone"/>
+        </addColumn>
+        <!-- Claiming looks for PENDING steps. -->
+        <createIndex tableName="steps" indexName="ix_steps_status">
+            <column name="status"/>
+        </createIndex>
+        <rollback>
+            <dropIndex tableName="steps" indexName="ix_steps_status"/>
+            <dropColumn tableName="steps">
+                <column name="worker_id"/>
+                <column name="output"/>
+                <column name="error"/>
+                <column name="started_at"/>
+                <column name="finished_at"/>
+            </dropColumn>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="002-workflow-execution-state" author="workflow-engine">
+        <comment>Execution state of workflows.</comment>
+        <addColumn tableName="workflows">
+            <column name="error" type="text" remarks="errors of all failed steps, one per line"/>
+            <column name="started_at" type="timestamp with time zone" remarks="when its first step was claimed"/>
+            <column name="finished_at" type="timestamp with time zone" remarks="when it completed or failed"/>
+        </addColumn>
+        <rollback>
+            <dropColumn tableName="workflows">
+                <column name="error"/>
+                <column name="started_at"/>
+                <column name="finished_at"/>
+            </dropColumn>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

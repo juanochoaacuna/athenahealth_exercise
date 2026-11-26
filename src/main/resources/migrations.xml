@@ -11,4 +11,5 @@
                             http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
 
     <include file="migrations/001-workflows-and-steps.xml" relativeToChangelogFile="true"/>
+    <include file="migrations/002-step-execution-state.xml" relativeToChangelogFile="true"/>
 </databaseChangeLog>

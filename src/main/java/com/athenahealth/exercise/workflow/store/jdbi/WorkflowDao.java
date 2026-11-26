@@ -44,7 +44,7 @@ interface WorkflowDao {
     }
 
     @SqlUpdate("INSERT INTO workflows (name, status, definition) VALUES (:name, :status, :definition)")
-    @GetGeneratedKeys({"id", "name", "status", "created_at"})
+    @GetGeneratedKeys({"id", "name", "status", "error", "created_at", "started_at", "finished_at"})
     @RegisterConstructorMapper(Workflow.class)
     Workflow insertWorkflow(@Bind("name") String name,
                             @Bind("status") WorkflowStatus status,
@@ -71,7 +71,7 @@ interface WorkflowDao {
                           @Bind("stepId") UUID stepId,
                           @Bind("dependsOn") UUID dependsOn);
 
-    @SqlQuery("SELECT id, name, status, created_at FROM workflows WHERE id = :id")
+    @SqlQuery("SELECT id, name, status, error, created_at, started_at, finished_at FROM workflows WHERE id = :id")
     @RegisterConstructorMapper(Workflow.class)
     Optional<Workflow> findWorkflow(@Bind("id") UUID id);
 
@@ -82,6 +82,7 @@ interface WorkflowDao {
 
     @SqlQuery("""
             SELECT s.workflow_id, s.step_id, s.type, s.input, s.status,
+                   s.worker_id, s.output, s.error, s.started_at, s.finished_at,
                    s.max_retries, s.initial_backoff_ms, s.max_backoff_ms, s.backoff_multiplier AS multiplier,
                    COALESCE(ARRAY_AGG(d.depends_on_step_id ORDER BY d.depends_on_step_id)
                             FILTER (WHERE d.depends_on_step_id IS NOT NULL), '{}') AS depends_on
@@ -95,7 +96,7 @@ interface WorkflowDao {
     List<Step> findSteps(@Bind("workflowId") UUID workflowId);
 
     @SqlQuery("""
-            SELECT id, name, status, created_at FROM workflows
+            SELECT id, name, status, error, created_at, started_at, finished_at FROM workflows
             ORDER BY created_at DESC, id
             LIMIT :limit OFFSET :offset
             """)

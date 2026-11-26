@@ -2,6 +2,7 @@ package com.athenahealth.exercise.workflow.store.jdbi;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.athenahealth.exercise.workflow.definition.RetryPolicy;
@@ -46,6 +47,9 @@ class JdbiWorkflowStoreTest {
         assertEquals("diamond", created.name());
         assertEquals(WorkflowStatus.PENDING, created.status());
         assertNotNull(created.createdAt());
+        assertNull(created.startedAt());
+        assertNull(created.finishedAt());
+        assertNull(created.error());
         assertEquals(Optional.of(created), store.findWorkflow(created.id()));
     }
 
@@ -57,9 +61,9 @@ class JdbiWorkflowStoreTest {
 
         assertEquals(List.of(uuid(A), uuid(B), uuid(C), uuid(D)), steps.stream().map(Step::stepId).toList());
         assertEquals(new Step(workflowId, uuid(A), StepType.ECHO, Map.of("message", "hi", "nested", Map.of("n", 1)),
-                List.of(), RetryPolicy.DEFAULT, StepStatus.PENDING), steps.get(0));
+                List.of(), RetryPolicy.DEFAULT, StepStatus.PENDING, null, null, null, null, null), steps.get(0));
         assertEquals(new Step(workflowId, uuid(B), StepType.SLEEP, Map.of("millis", 10),
-                List.of(uuid(A)), CUSTOM_RETRY, StepStatus.PENDING), steps.get(1));
+                List.of(uuid(A)), CUSTOM_RETRY, StepStatus.PENDING, null, null, null, null, null), steps.get(1));
         assertEquals(StepType.FLAKY, steps.get(2).type());
         assertEquals(List.of(uuid(B), uuid(C)), steps.get(3).dependsOn());
     }
