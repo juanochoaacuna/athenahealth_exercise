@@ -27,6 +27,12 @@ public interface WorkflowStore {
     /** The workflow's steps, ordered by step id; empty if the workflow doesn't exist. */
     List<Step> findSteps(UUID workflowId);
 
+    /**
+     * The workflow's execution history: every attempt of every step, in the order they started (then by step id and
+     * attempt); empty if the workflow doesn't exist.
+     */
+    List<StepExecution> findExecutions(UUID workflowId);
+
     /** Workflows newest first, skipping {@code offset} and returning at most {@code limit}. */
     List<Workflow> listWorkflows(int limit, int offset);
 }

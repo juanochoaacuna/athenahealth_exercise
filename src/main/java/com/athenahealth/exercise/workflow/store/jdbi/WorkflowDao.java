@@ -4,6 +4,7 @@ import com.athenahealth.exercise.workflow.definition.RetryPolicy;
 import com.athenahealth.exercise.workflow.definition.StepDefinition;
 import com.athenahealth.exercise.workflow.definition.WorkflowDefinition;
 import com.athenahealth.exercise.workflow.store.Step;
+import com.athenahealth.exercise.workflow.store.StepExecution;
 import com.athenahealth.exercise.workflow.store.StepStatus;
 import com.athenahealth.exercise.workflow.store.Workflow;
 import com.athenahealth.exercise.workflow.store.WorkflowStatus;
@@ -94,6 +95,15 @@ interface WorkflowDao {
             """)
     @RegisterConstructorMapper(Step.class)
     List<Step> findSteps(@Bind("workflowId") UUID workflowId);
+
+    @SqlQuery("""
+            SELECT workflow_id, step_id, attempt, worker_id, status, error, retryable, started_at, finished_at
+            FROM step_executions
+            WHERE workflow_id = :workflowId
+            ORDER BY started_at, step_id, attempt
+            """)
+    @RegisterConstructorMapper(StepExecution.class)
+    List<StepExecution> findExecutions(@Bind("workflowId") UUID workflowId);
 
     @SqlQuery("""
             SELECT id, name, status, error, created_at, started_at, finished_at FROM workflows

@@ -2,6 +2,7 @@ package com.athenahealth.exercise.workflow.work.jdbi;
 
 import com.athenahealth.exercise.workflow.backoff.Backoff;
 import com.athenahealth.exercise.workflow.definition.RetryPolicy;
+import com.athenahealth.exercise.workflow.store.ExecutionStatus;
 import com.athenahealth.exercise.workflow.store.WorkflowStatus;
 import com.athenahealth.exercise.workflow.work.ClaimedStep;
 import java.util.Map;
@@ -26,6 +27,7 @@ interface WorkDao {
      *       steps another transaction is claiming, so no two claim the same step and none waits on another.</li>
      *   <li>{@code claimed} marks it {@code RUNNING} and counts the attempt. The new attempt number identifies this
      *       claim: reports must carry it (see {@link #complete} and {@link #fail}).</li>
+     *   <li>{@code opened} starts the attempt's entry in the execution history.</li>
      *   <li>{@code started} marks its workflow {@code RUNNING} if this is its first step.</li>
      *   <li>The final select adds the outputs of the steps it depends on.</li>
      * </ol>
@@ -56,6 +58,11 @@ interface WorkDao {
                 WHERE s.workflow_id = next.workflow_id AND s.step_id = next.step_id
                 RETURNING s.workflow_id, s.step_id, s.type, s.input, s.worker_id, s.attempts
             ),
+            opened AS (
+                INSERT INTO step_executions (workflow_id, step_id, attempt, worker_id, status, started_at)
+                SELECT workflow_id, step_id, attempts, worker_id, 'RUNNING', now()
+                FROM claimed
+            ),
             started AS (
                 UPDATE workflows w
                 SET status = 'RUNNING', started_at = now()
@@ -73,13 +80,17 @@ interface WorkDao {
     @RegisterConstructorMapper(ClaimedStep.class)
     Optional<ClaimedStep> claim(@Bind("workerId") String workerId);
 
-    /** Completes the step if {@code step} is still its current claim, and the workflow if this was its last step. */
+    /**
+     * Completes the step if {@code step} is still its current claim, and the workflow if this was its last step.
+     * Closes the attempt's history entry.
+     */
     @Transaction
     default boolean complete(ClaimedStep step, Map<String, Object> output) {
         lockWorkflow(step.workflowId());
         if (markStepCompleted(step, output) == 0) {
             return false;
         }
+        closeExecution(step, ExecutionStatus.COMPLETED, null, null);
         completeWorkflowIfAllStepsCompleted(step.workflowId());
         return true;
     }
@@ -88,7 +99,7 @@ interface WorkDao {
      * Records a failed attempt, if {@code step} is still the step's current claim. The step is scheduled for
      * another attempt when all of these hold: the error is retryable, the step has retries left in this round, and
      * its workflow is still running (it isn't, if a sibling already failed it). Otherwise the step fails, and with it
-     * the workflow.
+     * the workflow. Either way, the attempt's history entry is closed as failed.
      */
     @Transaction
     default boolean fail(ClaimedStep step, String error, boolean retryable) {
@@ -97,6 +108,7 @@ interface WorkDao {
         if (running.isEmpty()) {
             return false;
         }
+        closeExecution(step, ExecutionStatus.FAILED, error, retryable);
         int roundAttempts = running.get().roundAttempts();
         RetryPolicy retry = running.get().retry();
         if (retryable && workflowStatus == WorkflowStatus.RUNNING && roundAttempts <= retry.maxRetries()) {
@@ -136,6 +148,18 @@ interface WorkDao {
               AND status = 'RUNNING' AND worker_id = :step.workerId AND attempts = :step.attempt
             """)
     int markStepCompleted(@BindMethods("step") ClaimedStep step, @Bind("output") @Json Map<String, Object> output);
+
+    /** Records how the claim's attempt ended. Only called once the step row has accepted the claim's report. */
+    @SqlUpdate("""
+            UPDATE step_executions
+            SET status = :status, error = :error, retryable = :retryable, finished_at = now()
+            WHERE workflow_id = :step.workflowId AND step_id = :step.stepId AND attempt = :step.attempt
+              AND status = 'RUNNING'
+            """)
+    int closeExecution(@BindMethods("step") ClaimedStep step,
+                       @Bind("status") ExecutionStatus status,
+                       @Bind("error") String error,
+                       @Bind("retryable") Boolean retryable);
 
     @SqlUpdate("""
             UPDATE workflows

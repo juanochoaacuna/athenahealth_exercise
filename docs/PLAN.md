@@ -247,6 +247,7 @@ erDiagram
         timestamp started_at
         timestamp finished_at
         string error
+        bool retryable
     }
 ```
 
@@ -526,3 +527,4 @@ Decided in review on 2026-11-25.
 | 38 | Retry scheduling | A claim picks `PENDING` steps and `RETRYING` steps whose `next_run_at` has passed, in the same order and single statement as before. A retryable failure with budget left, in a still-running workflow, makes the step `RETRYING` and keeps its latest error; otherwise the step and workflow fail. `started_at` is the first claim; `finished_at` is set only when the step ends; success clears the error. | 4.4, M0 commit 7 |
 | 39 | Errors that skip retries | Handlers throw `RetryableStepException` or `NonRetryableStepException` (both extend `StepFailureException`, in an `exception` package). Invalid input and an unacceptable output are not retryable; any other exception is treated as retryable, since retries are bounded. `WorkSource.fail` takes a `retryable` flag. | M0 commit 7 |
 | 40 | Fencing by attempt | `complete` and `fail` also require the claim's attempt number, not only the worker id, so a late report from an earlier attempt can't overwrite the current one. Leases (commit 9) build on this. | 3.4, M0 commit 7 |
+| 41 | Execution history | A `step_executions` table, one row per attempt, keyed by `(workflow_id, step_id, attempt)` with a foreign key to `steps`. Opened as `RUNNING` by the claim statement itself and closed (`COMPLETED`/`FAILED`, with error and `retryable`) in the reporting transaction, so in-flight and abandoned attempts are visible. No output column: the successful attempt's output is on the step, which stays the current-state summary. Rejected reports don't touch history. Read with `WorkflowStore.findExecutions`, in start order. No retention policy (out of scope). | 4.2, M0 commit 8 |

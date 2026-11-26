@@ -2,6 +2,7 @@ package com.athenahealth.exercise.workflow.store.jdbi;
 
 import com.athenahealth.exercise.workflow.definition.WorkflowDefinition;
 import com.athenahealth.exercise.workflow.store.Step;
+import com.athenahealth.exercise.workflow.store.StepExecution;
 import com.athenahealth.exercise.workflow.store.Workflow;
 import com.athenahealth.exercise.workflow.store.WorkflowStore;
 import java.util.List;
@@ -41,6 +42,11 @@ public final class JdbiWorkflowStore implements WorkflowStore {
     @Override
     public List<Step> findSteps(UUID workflowId) {
         return dao.findSteps(workflowId);
+    }
+
+    @Override
+    public List<StepExecution> findExecutions(UUID workflowId) {
+        return dao.findExecutions(workflowId);
     }
 
     @Override

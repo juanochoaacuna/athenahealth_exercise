@@ -28,11 +28,12 @@ class MigrationsTest {
     void createsTheTables() {
         List<String> tables = PostgresTestDatabase.jdbi().withHandle(handle -> handle.createQuery("""
                         SELECT table_name FROM information_schema.tables
-                        WHERE table_schema = 'public' AND table_name IN ('workflows', 'steps', 'step_dependencies')
+                        WHERE table_schema = 'public'
+                          AND table_name IN ('workflows', 'steps', 'step_dependencies', 'step_executions')
                         ORDER BY table_name
                         """).mapTo(String.class).list());
 
-        assertEquals(List.of("step_dependencies", "steps", "workflows"), tables);
+        assertEquals(List.of("step_dependencies", "step_executions", "steps", "workflows"), tables);
     }
 
     @Test
@@ -105,6 +106,33 @@ class MigrationsTest {
                 handle.createUpdate("UPDATE steps SET " + counters + " WHERE step_id = :id").bind("id", stepId).execute();
             }), counters);
         }
+    }
+
+    @Test
+    void executionsBelongToAnExistingStepAndHaveAKnownStatus() {
+        UUID workflowId = PostgresTestDatabase.jdbi().withHandle(handle -> insertWorkflow(handle, "PENDING"));
+        UUID stepId = UUID.randomUUID();
+        PostgresTestDatabase.jdbi().useHandle(handle -> insertStep(handle, workflowId, stepId, "RUNNING"));
+
+        PostgresTestDatabase.jdbi().useHandle(handle -> insertExecution(handle, workflowId, stepId, 1, "RUNNING"));
+        assertThrows(UnableToExecuteStatementException.class, () -> PostgresTestDatabase.jdbi().useHandle(
+                handle -> insertExecution(handle, workflowId, UUID.randomUUID(), 1, "RUNNING")), "unknown step");
+        assertThrows(UnableToExecuteStatementException.class, () -> PostgresTestDatabase.jdbi().useHandle(
+                handle -> insertExecution(handle, workflowId, stepId, 2, "DONE")), "unknown status");
+        assertThrows(UnableToExecuteStatementException.class, () -> PostgresTestDatabase.jdbi().useHandle(
+                handle -> insertExecution(handle, workflowId, stepId, 0, "RUNNING")), "attempts start at 1");
+        assertThrows(UnableToExecuteStatementException.class, () -> PostgresTestDatabase.jdbi().useHandle(
+                handle -> insertExecution(handle, workflowId, stepId, 1, "FAILED")), "one row per attempt");
+    }
+
+    private static void insertExecution(Handle handle, UUID workflowId, UUID stepId, int attempt, String status) {
+        handle.createUpdate("""
+                        INSERT INTO step_executions (workflow_id, step_id, attempt, worker_id, status)
+                        VALUES (:workflowId, :stepId, :attempt, 'w', :status)
+                        """)
+                .bind("workflowId", workflowId).bind("stepId", stepId).bind("attempt", attempt)
+                .bind("status", status)
+                .execute();
     }
 
     private static int appliedChangesets() {

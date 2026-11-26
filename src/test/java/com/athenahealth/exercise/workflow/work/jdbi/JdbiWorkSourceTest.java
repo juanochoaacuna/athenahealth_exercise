@@ -10,7 +10,9 @@ import com.athenahealth.exercise.workflow.definition.RetryPolicy;
 import com.athenahealth.exercise.workflow.definition.StepDefinition;
 import com.athenahealth.exercise.workflow.definition.StepType;
 import com.athenahealth.exercise.workflow.definition.WorkflowDefinition;
+import com.athenahealth.exercise.workflow.store.ExecutionStatus;
 import com.athenahealth.exercise.workflow.store.Step;
+import com.athenahealth.exercise.workflow.store.StepExecution;
 import com.athenahealth.exercise.workflow.store.StepStatus;
 import com.athenahealth.exercise.workflow.store.Workflow;
 import com.athenahealth.exercise.workflow.store.WorkflowStatus;
@@ -20,6 +22,7 @@ import com.athenahealth.exercise.workflow.testing.PostgresTestDatabase;
 import com.athenahealth.exercise.workflow.work.ClaimedStep;
 import com.athenahealth.exercise.workflow.work.WorkSource;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -400,6 +403,106 @@ class JdbiWorkSourceTest {
 
             assertTrue(work.complete(second, Map.of("fresh", true)));
             assertEquals(Map.of("fresh", true), step(workflowId, A).output());
+        }
+    }
+
+    @Nested
+    class History {
+
+        private static final RetryPolicy TWO_RETRIES = new RetryPolicy(2, 60_000, 60_000, 2.0);
+
+        @Test
+        void aClaimOpensAnExecution() {
+            UUID workflowId = store.create(single()).id();
+
+            work.claim(WORKER).orElseThrow();
+
+            StepExecution execution = store.findExecutions(workflowId).get(0);
+            assertEquals(uuid(A), execution.stepId());
+            assertEquals(1, execution.attempt());
+            assertEquals(WORKER, execution.workerId());
+            assertEquals(ExecutionStatus.RUNNING, execution.status());
+            assertNotNull(execution.startedAt());
+            assertNull(execution.finishedAt());
+            assertEquals(step(workflowId, A).startedAt(), execution.startedAt());
+        }
+
+        @Test
+        void completingClosesTheExecution() {
+            UUID workflowId = store.create(single()).id();
+
+            work.complete(work.claim(WORKER).orElseThrow(), Map.of("answer", 42));
+
+            StepExecution execution = only(store.findExecutions(workflowId));
+            assertEquals(ExecutionStatus.COMPLETED, execution.status());
+            assertNull(execution.error());
+            assertNull(execution.retryable());
+            assertNotNull(execution.finishedAt());
+        }
+
+        @Test
+        void everyAttemptIsRecordedWithItsWorkerAndError() {
+            UUID workflowId = store.create(single(TWO_RETRIES)).id();
+            work.fail(work.claim(WORKER).orElseThrow(), "first", true);
+            makeDue(workflowId);
+            work.fail(work.claim("worker-2").orElseThrow(), "second", true);
+            makeDue(workflowId);
+            work.complete(work.claim("worker-3").orElseThrow(), Map.of());
+
+            List<StepExecution> history = store.findExecutions(workflowId);
+
+            assertEquals(List.of(1, 2, 3), history.stream().map(StepExecution::attempt).toList());
+            assertEquals(List.of(WORKER, "worker-2", "worker-3"), history.stream().map(StepExecution::workerId).toList());
+            assertEquals(List.of(ExecutionStatus.FAILED, ExecutionStatus.FAILED, ExecutionStatus.COMPLETED),
+                    history.stream().map(StepExecution::status).toList());
+            assertEquals(Arrays.asList("first", "second", null), history.stream().map(StepExecution::error).toList());
+            assertEquals(Arrays.asList(true, true, null), history.stream().map(StepExecution::retryable).toList());
+            assertTrue(history.stream().allMatch(execution -> execution.finishedAt() != null));
+        }
+
+        @Test
+        void aFinalFailureRecordsWhetherItWasRetryable() {
+            UUID workflowId = store.create(single(TWO_RETRIES)).id();
+
+            work.fail(work.claim(WORKER).orElseThrow(), "bad input", false);
+
+            StepExecution execution = only(store.findExecutions(workflowId));
+            assertEquals(ExecutionStatus.FAILED, execution.status());
+            assertEquals("bad input", execution.error());
+            assertEquals(false, execution.retryable());
+        }
+
+        @Test
+        void rejectedReportsLeaveTheHistoryUnchanged() {
+            UUID workflowId = store.create(single(TWO_RETRIES)).id();
+            ClaimedStep first = work.claim(WORKER).orElseThrow();
+            work.fail(first, "boom", true);
+            makeDue(workflowId);
+            work.claim(WORKER).orElseThrow();
+            List<StepExecution> before = store.findExecutions(workflowId);
+
+            assertFalse(work.complete(first, Map.of()));
+            assertFalse(work.fail(first, "again", false));
+
+            assertEquals(before, store.findExecutions(workflowId));
+            assertEquals(List.of(ExecutionStatus.FAILED, ExecutionStatus.RUNNING),
+                    before.stream().map(StepExecution::status).toList());
+        }
+
+        @Test
+        void listsExecutionsInTheOrderTheyStarted() {
+            UUID workflowId = store.create(diamond()).id();
+            work.complete(work.claim(WORKER).orElseThrow(), Map.of());
+            work.claim(WORKER).orElseThrow();
+            work.claim(WORKER).orElseThrow();
+
+            assertEquals(List.of(uuid(A), uuid(B), uuid(C)),
+                    store.findExecutions(workflowId).stream().map(StepExecution::stepId).toList());
+        }
+
+        private static StepExecution only(List<StepExecution> executions) {
+            assertEquals(1, executions.size(), executions.toString());
+            return executions.get(0);
         }
     }
 

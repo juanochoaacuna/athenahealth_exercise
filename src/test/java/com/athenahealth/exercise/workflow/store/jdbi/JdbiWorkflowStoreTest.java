@@ -98,6 +98,14 @@ class JdbiWorkflowStoreTest {
     }
 
     @Test
+    void aWorkflowThatHasNotRunHasNoExecutions() {
+        UUID workflowId = store.create(diamond("diamond")).id();
+
+        assertEquals(List.of(), store.findExecutions(workflowId));
+        assertEquals(List.of(), store.findExecutions(UUID.randomUUID()));
+    }
+
+    @Test
     void listsNewestFirstWithLimitAndOffset() {
         Workflow oldest = createdMinutesAgo("oldest", 3);
         Workflow middle = createdMinutesAgo("middle", 2);

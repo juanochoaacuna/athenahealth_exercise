@@ -58,7 +58,7 @@ public final class PostgresTestDatabase {
 
     /** Empties every application table, so each test starts from a clean database. */
     public static void truncateAll() {
-        JDBI.useHandle(handle -> handle.execute("TRUNCATE step_dependencies, steps, workflows"));
+        JDBI.useHandle(handle -> handle.execute("TRUNCATE step_executions, step_dependencies, steps, workflows"));
     }
 
     /**

@@ -10,7 +10,9 @@ import com.athenahealth.exercise.workflow.definition.RetryPolicy;
 import com.athenahealth.exercise.workflow.definition.StepDefinition;
 import com.athenahealth.exercise.workflow.definition.WorkflowDefinition;
 import com.athenahealth.exercise.workflow.steps.StepHandlerRegistry;
+import com.athenahealth.exercise.workflow.store.ExecutionStatus;
 import com.athenahealth.exercise.workflow.store.Step;
+import com.athenahealth.exercise.workflow.store.StepExecution;
 import com.athenahealth.exercise.workflow.store.StepStatus;
 import com.athenahealth.exercise.workflow.store.Workflow;
 import com.athenahealth.exercise.workflow.store.WorkflowStatus;
@@ -98,6 +100,12 @@ class WorkerEndToEndTest {
         assertEquals(3, a.attempts(), "two planned failures, then success");
         assertEquals(Map.of("attempt", 3), a.output());
         assertNull(a.error());
+        List<StepExecution> history = store.findExecutions(id);
+        assertEquals(List.of(ExecutionStatus.FAILED, ExecutionStatus.FAILED, ExecutionStatus.COMPLETED,
+                        ExecutionStatus.COMPLETED),
+                history.stream().map(StepExecution::status).toList(), "A three times, then B");
+        assertEquals("PlannedFailureException: planned failure on attempt 1 of the first 2", history.get(0).error());
+        assertTrue(history.stream().allMatch(execution -> "e2e-worker".equals(execution.workerId())));
     }
 
     @Test

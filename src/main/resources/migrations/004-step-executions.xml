@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Execution history: one row per attempt of a step, opened when the step is claimed and closed when its outcome is
+  reported. The step row keeps only the current state; this table keeps every attempt.
+-->
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="004-step-executions" author="workflow-engine">
+        <comment>One row per attempt of a step.</comment>
+        <createTable tableName="step_executions" remarks="every attempt of every step">
+            <column name="workflow_id" type="uuid">
+                <constraints nullable="false"/>
+            </column>
+            <column name="step_id" type="uuid">
+                <constraints nullable="false"/>
+            </column>
+            <column name="attempt" type="int" remarks="the step's attempts counter when it was claimed">
+                <constraints nullable="false"/>
+            </column>
+            <column name="worker_id" type="text" remarks="worker that ran the attempt">
+                <constraints nullable="false"/>
+            </column>
+            <column name="status" type="text">
+                <constraints nullable="false"/>
+            </column>
+            <column name="error" type="text" remarks="why the attempt failed"/>
+            <column name="retryable" type="boolean" remarks="for failures: whether another attempt could succeed"/>
+            <column name="started_at" type="timestamp with time zone" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="finished_at" type="timestamp with time zone"/>
+        </createTable>
+        <addPrimaryKey tableName="step_executions" columnNames="workflow_id, step_id, attempt"
+                       constraintName="pk_step_executions"/>
+        <addForeignKeyConstraint constraintName="fk_step_executions_step"
+                                 baseTableName="step_executions" baseColumnNames="workflow_id, step_id"
+                                 referencedTableName="steps" referencedColumnNames="workflow_id, step_id"/>
+        <sql>
+            ALTER TABLE step_executions ADD CONSTRAINT ck_step_executions_status
+                CHECK (status IN ('RUNNING', 'COMPLETED', 'FAILED'));
+            ALTER TABLE step_executions ADD CONSTRAINT ck_step_executions_attempt CHECK (attempt >= 1)
+        </sql>
+        <rollback>
+            <dropTable tableName="step_executions"/>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>
