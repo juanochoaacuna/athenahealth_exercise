@@ -2,11 +2,12 @@ package com.athenahealth.exercise.workflow.steps;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.athenahealth.exercise.workflow.definition.StepType;
 import com.athenahealth.exercise.workflow.definition.ValidationIssue;
+import com.athenahealth.exercise.workflow.exception.PlannedFailureException;
 import com.athenahealth.exercise.workflow.work.ClaimedStep;
-import com.athenahealth.exercise.workflow.steps.FlakyHandler.PlannedFailureException;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -16,17 +17,18 @@ class FlakyHandlerTest {
     private final FlakyHandler handler = new FlakyHandler();
 
     @Test
-    void failsTheFirstAttemptsThenSucceeds() {
+    void failsTheFirstAttemptsThenSucceeds() throws Exception {
         Map<String, Object> input = Map.of("failTimes", 2);
 
         PlannedFailureException first = assertThrows(PlannedFailureException.class, () -> handler.execute(attempt(input, 1)));
         assertEquals("planned failure on attempt 1 of the first 2", first.getMessage());
+        assertTrue(first.isRetryable());
         assertThrows(PlannedFailureException.class, () -> handler.execute(attempt(input, 2)));
         assertEquals(Map.of("attempt", 3), handler.execute(attempt(input, 3)));
     }
 
     @Test
-    void succeedsAtOnceByDefault() {
+    void succeedsAtOnceByDefault() throws Exception {
         assertEquals(Map.of("attempt", 1), handler.execute(attempt(Map.of(), 1)));
     }
 

@@ -4,6 +4,7 @@ import com.athenahealth.exercise.workflow.LimitsConfiguration;
 import com.athenahealth.exercise.workflow.definition.StepInputValidator;
 import com.athenahealth.exercise.workflow.definition.StepType;
 import com.athenahealth.exercise.workflow.definition.ValidationIssue;
+import com.athenahealth.exercise.workflow.exception.InvalidStepInputException;
 import com.athenahealth.exercise.workflow.work.ClaimedStep;
 import java.util.Arrays;
 import java.util.EnumMap;
@@ -52,7 +53,7 @@ public final class StepHandlerRegistry implements StepInputValidator {
     /**
      * Runs a claimed step with its type's handler, checking its input first.
      *
-     * @throws InvalidStepInputException if the input is invalid; the handler isn't called
+     * @throws InvalidStepInputException if the input is invalid (not retryable); the handler isn't called
      */
     public Map<String, Object> execute(ClaimedStep step) throws Exception {
         StepHandler handler = handlerFor(step.type());

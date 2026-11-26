@@ -24,7 +24,10 @@ public interface StepHandler {
      * @return the step's output; never {@code null}
      * @throws InterruptedException if the worker is interrupted (e.g. shutting down); handlers that wait must stop
      *                              promptly when interrupted
-     * @throws Exception            any other failure, which fails the step
+     * @throws com.athenahealth.exercise.workflow.exception.StepFailureException a failure the handler understands:
+     *                              {@code RetryableStepException} if trying again could help,
+     *                              {@code NonRetryableStepException} if it would fail every time
+     * @throws Exception            any other failure, which is treated as retryable
      */
     Map<String, Object> execute(ClaimedStep step) throws Exception;
 }

@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.athenahealth.exercise.workflow.LimitsConfiguration;
 import com.athenahealth.exercise.workflow.definition.StepType;
+import com.athenahealth.exercise.workflow.exception.InvalidStepInputException;
 import com.athenahealth.exercise.workflow.definition.ValidationIssue;
 import com.athenahealth.exercise.workflow.work.ClaimedStep;
 import java.util.List;
@@ -61,6 +62,7 @@ class StepHandlerRegistryTest {
                 () -> withStrictEcho.execute(Steps.claimed(StepType.ECHO, Map.of())));
 
         assertEquals("invalid input: x: is required", e.getMessage());
+        assertFalse(e.isRetryable(), "the input is the same on every attempt");
         assertFalse(ran.get(), "the handler must not run with invalid input");
     }
 

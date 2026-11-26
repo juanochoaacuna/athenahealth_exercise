@@ -1,10 +1,12 @@
 package com.athenahealth.exercise.workflow.worker;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.athenahealth.exercise.workflow.LimitsConfiguration;
 import com.athenahealth.exercise.workflow.WorkerConfiguration;
+import com.athenahealth.exercise.workflow.definition.RetryPolicy;
 import com.athenahealth.exercise.workflow.definition.StepDefinition;
 import com.athenahealth.exercise.workflow.definition.WorkflowDefinition;
 import com.athenahealth.exercise.workflow.steps.StepHandlerRegistry;
@@ -33,6 +35,8 @@ class WorkerEndToEndTest {
     private static final String C = "00000000-0000-0000-0000-00000000000c";
     private static final String D = "00000000-0000-0000-0000-00000000000d";
     private static final String E = "00000000-0000-0000-0000-00000000000e";
+    /** Two retries, 20 ms apart, so retry tests take milliseconds. */
+    private static final RetryPolicy FAST_RETRIES = new RetryPolicy(2, 20, 20, 1.0);
 
     private final WorkflowStore store = new JdbiWorkflowStore(PostgresTestDatabase.jdbi());
     private Worker worker;
@@ -82,17 +86,46 @@ class WorkerEndToEndTest {
     }
 
     @Test
-    void aFailingStepFailsTheWorkflow() throws Exception {
+    void aFlakyStepSucceedsAfterRetries() throws Exception {
+        UUID id = store.create(new WorkflowDefinition("retries", List.of(
+                new StepDefinition(A, "flaky", Map.of("failTimes", 2), null, FAST_RETRIES),
+                new StepDefinition(B, "echo", Map.of("after", "A"), List.of(A), null)))).id();
+
+        Workflow workflow = awaitFinished(id);
+
+        assertEquals(WorkflowStatus.COMPLETED, workflow.status());
+        Step a = step(store.findSteps(id), A);
+        assertEquals(3, a.attempts(), "two planned failures, then success");
+        assertEquals(Map.of("attempt", 3), a.output());
+        assertNull(a.error());
+    }
+
+    @Test
+    void aStepThatRunsOutOfRetriesFailsTheWorkflow() throws Exception {
         UUID id = store.create(new WorkflowDefinition("fails", List.of(
-                new StepDefinition(A, "flaky", Map.of("failTimes", 1), null, null),
+                new StepDefinition(A, "flaky", Map.of("failTimes", 5), null, FAST_RETRIES),
                 new StepDefinition(B, "echo", null, List.of(A), null)))).id();
 
         Workflow workflow = awaitFinished(id);
 
         assertEquals(WorkflowStatus.FAILED, workflow.status());
-        assertEquals("step " + A + ": PlannedFailureException: planned failure on attempt 1 of the first 1",
+        assertEquals("step " + A + ": PlannedFailureException: planned failure on attempt 3 of the first 5",
                 workflow.error());
+        assertEquals(3, step(store.findSteps(id), A).attempts(), "maxRetries 2 means 3 attempts");
         assertEquals(StepStatus.PENDING, step(store.findSteps(id), B).status(), "B never starts");
+    }
+
+    @Test
+    void aNonRetryableFailureFailsTheWorkflowWithoutRetrying() throws Exception {
+        // Stored without validation, so the bad input is only caught when the step runs.
+        UUID id = store.create(new WorkflowDefinition("bad input", List.of(
+                new StepDefinition(A, "sleep", Map.of(), null, FAST_RETRIES)))).id();
+
+        Workflow workflow = awaitFinished(id);
+
+        assertEquals(WorkflowStatus.FAILED, workflow.status());
+        assertEquals("step " + A + ": InvalidStepInputException: invalid input: millis: is required", workflow.error());
+        assertEquals(1, step(store.findSteps(id), A).attempts());
     }
 
     private Workflow awaitFinished(UUID id) throws InterruptedException {

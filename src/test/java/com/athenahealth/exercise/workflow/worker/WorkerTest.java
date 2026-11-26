@@ -1,11 +1,14 @@
 package com.athenahealth.exercise.workflow.worker;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.athenahealth.exercise.workflow.LimitsConfiguration;
 import com.athenahealth.exercise.workflow.WorkerConfiguration;
 import com.athenahealth.exercise.workflow.definition.StepType;
+import com.athenahealth.exercise.workflow.exception.NonRetryableStepException;
+import com.athenahealth.exercise.workflow.exception.RetryableStepException;
 import com.athenahealth.exercise.workflow.steps.StepHandler;
 import com.athenahealth.exercise.workflow.steps.StepHandlerRegistry;
 import com.athenahealth.exercise.workflow.work.ClaimedStep;
@@ -59,6 +62,30 @@ class WorkerTest {
         Report report = source.awaitReports(1, WAIT).get(0);
         assertEquals("fail", report.kind());
         assertEquals("PlannedFailureException: planned failure on attempt 1 of the first 1", report.payload());
+        assertTrue(report.retryable(), "flaky's planned failure is retryable");
+    }
+
+    @Test
+    void reportsWhetherAFailureIsRetryable() throws Exception {
+        StepHandler throwsByInput = step -> {
+            switch ((String) step.input().get("throw")) {
+                case "retryable" -> throw new RetryableStepException("try again");
+                case "non-retryable" -> throw new NonRetryableStepException("never works");
+                default -> throw new IllegalStateException("unexpected");
+            }
+        };
+        source.add(step(StepType.ECHO, Map.of("throw", "retryable")));
+        source.add(step(StepType.ECHO, Map.of("throw", "non-retryable")));
+        source.add(step(StepType.ECHO, Map.of("throw", "other")));
+
+        start(new Worker(source, everyTypeHandledBy(throwsByInput), Jackson.newObjectMapper(), config(1),
+                new LimitsConfiguration()));
+
+        List<Report> reports = source.awaitReports(3, WAIT);
+        assertEquals(List.of("RetryableStepException: try again", "NonRetryableStepException: never works",
+                "IllegalStateException: unexpected"), reports.stream().map(Report::payload).toList());
+        assertEquals(List.of(true, false, true), reports.stream().map(Report::retryable).toList(),
+                "unexpected exceptions are retryable");
     }
 
     @Test
@@ -70,6 +97,7 @@ class WorkerTest {
         Report report = source.awaitReports(1, WAIT).get(0);
         assertEquals("fail", report.kind());
         assertEquals("InvalidStepInputException: invalid input: millis: is required", report.payload());
+        assertFalse(report.retryable());
     }
 
     @Test
@@ -83,6 +111,7 @@ class WorkerTest {
         Report report = source.awaitReports(1, WAIT).get(0);
         assertEquals("fail", report.kind());
         assertEquals("output is 114 bytes; the limit is 20 bytes", report.payload());
+        assertFalse(report.retryable(), "the same output would come back every time");
     }
 
     @Test

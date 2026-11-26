@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Retries: how many times a step has been attempted, and when a step waiting to retry may run again.
+-->
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="003-step-retries" author="workflow-engine">
+        <comment>Attempt counters and retry scheduling of steps.</comment>
+        <addColumn tableName="steps">
+            <column name="attempts" type="int" defaultValueNumeric="0"
+                    remarks="attempts over the step's whole life; identifies the current claim">
+                <constraints nullable="false"/>
+            </column>
+            <column name="round_attempts" type="int" defaultValueNumeric="0"
+                    remarks="attempts since the workflow was last (re)started; counted against max_retries">
+                <constraints nullable="false"/>
+            </column>
+            <column name="next_run_at" type="timestamp with time zone"
+                    remarks="when a RETRYING step may run again"/>
+        </addColumn>
+        <sql>
+            ALTER TABLE steps ADD CONSTRAINT ck_steps_attempts
+                CHECK (round_attempts >= 0 AND attempts >= round_attempts)
+        </sql>
+        <!-- Claiming looks for PENDING steps, and RETRYING steps that are due. Replaces the status-only index. -->
+        <dropIndex tableName="steps" indexName="ix_steps_status"/>
+        <createIndex tableName="steps" indexName="ix_steps_status_next_run_at">
+            <column name="status"/>
+            <column name="next_run_at"/>
+        </createIndex>
+        <rollback>
+            <dropIndex tableName="steps" indexName="ix_steps_status_next_run_at"/>
+            <createIndex tableName="steps" indexName="ix_steps_status">
+                <column name="status"/>
+            </createIndex>
+            <sql>ALTER TABLE steps DROP CONSTRAINT ck_steps_attempts</sql>
+            <dropColumn tableName="steps">
+                <column name="attempts"/>
+                <column name="round_attempts"/>
+                <column name="next_run_at"/>
+            </dropColumn>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

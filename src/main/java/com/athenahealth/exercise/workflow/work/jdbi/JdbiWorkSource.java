@@ -31,7 +31,7 @@ public final class JdbiWorkSource implements WorkSource {
     }
 
     @Override
-    public boolean fail(ClaimedStep step, String error) {
-        return dao.fail(Objects.requireNonNull(step, "step"), Objects.requireNonNull(error, "error"));
+    public boolean fail(ClaimedStep step, String error, boolean retryable) {
+        return dao.fail(Objects.requireNonNull(step, "step"), Objects.requireNonNull(error, "error"), retryable);
     }
 }

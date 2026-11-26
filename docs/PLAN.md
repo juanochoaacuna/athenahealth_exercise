@@ -105,7 +105,7 @@ Where the brief is ambiguous, this is how we read it. Each assumption is revisit
 | **B. Exponential backoff with a cap** | The recommended standard. Gives failing dependencies room to recover. | Many clients retrying in sync can still produce bursts. |
 | **C. Exponential backoff with jitter** | Spreads retries apart, avoiding thundering herds. | Non-deterministic, which makes tests and demos slightly harder. |
 
-**Proposed: B**, configured per step (`maxRetries`, `initialBackoff`, `maxBackoff`, `multiplier`) with defaults. Retry times are stored in the state store, so a pending retry survives restarts. Jitter is listed as a future improvement.
+**Decided: B**, configured per step (`maxRetries`, `initialBackoff`, `maxBackoff`, `multiplier`) with defaults. The delay after failed attempt n is `initialBackoff × multiplier^(n−1)`, capped at `maxBackoff`. Retry times are stored in the state store, on the database clock, so a pending retry survives restarts. Jitter is listed as a future improvement.
 
 ### 3.6 Workflow definition model
 
@@ -486,8 +486,6 @@ Decided in review on 2026-11-25.
 
 | # | Question | Decision | Reflected in |
 |---|---|---|---|
-| # | Question | Decision | Reflected in |
-|---|---|---|---|
 | 1 | How does work reach workers? | PostgreSQL as the queue: workers claim ready steps with row locks. Workers obtain work through an interface (`WorkSource`), so a queue or broker can replace it later. | 3.1, M0 |
 | 2 | Coordinator or leaderless? | Leaderless. Workers pick up work independently, and database locks are the only coordination mechanism. | 3.2 |
 | 3 | Framework and database access | Dropwizard, with Jdbi 3 for database access (chosen for familiarity under the time limit). | 3.8, 3.9, M0, section 7 |
@@ -517,9 +515,14 @@ Decided in review on 2026-11-25.
 | 27 | Handler lookup | `StepHandlerRegistry`: an `EnumMap` from `StepType` to `StepHandler`. A registry missing a type can't be created, so a type without a handler fails at startup and in tests. | M0 commit 5 |
 | 28 | Input checks | Each handler validates its own input. `DefinitionValidator` asks it at submit time (through a `StepInputValidator` interface, so the definition package doesn't depend on the handlers), and the registry checks again before running. | M0 commit 5 |
 | 29 | Built-in behaviours | `echo` outputs its input. `sleep` waits `millis` (required, capped by `limits.maxSleep`) and stops when interrupted. `flaky` deterministically fails its first `failTimes` attempts. `aggregate` outputs its dependencies' outputs keyed by step id, plus a count, without merging. | M0 commit 5 |
-| 30 | Deferred | Whether some errors should skip retries is decided with retries (commit 7). The output size limit is checked by the worker (commit 6). | M0 commits 6–7 |
+| 30 | Deferred | Whether some errors should skip retries is decided with retries (commit 7, see 39). The output size limit is checked by the worker (commit 6). | M0 commits 6–7 |
 | 31 | Worker wiring | `WorkflowApplication.run` builds the shared `Services` (store, work source, step handlers); the `worker` command reads them and registers a `Worker` as a managed object, so only worker processes run steps. | M0 commit 6 |
 | 32 | Worker concurrency | `worker.concurrency` (default 4) identical loops, each claim → run → report. Idle loops wait a fixed `worker.pollInterval` (500 ms); adaptive polling stays in M1. | M0 commit 6 |
 | 33 | Worker outcomes | Handler output → `complete`; handler exception (including invalid input) → `fail` with `Type: message` (stack trace only in the log); output over `limits.maxPayloadSize` or not JSON → `fail`; a rejected report is logged and skipped. | M0 commit 6 |
 | 34 | Worker resilience | A failed claim waits `worker.errorBackoff` (5 s) and carries on. A failed report is retried 3 times (200 ms, then doubling), then given up; the step stays `RUNNING` until restart recovery (commit 9). | M0 commit 6 |
 | 35 | Worker shutdown | Stop claiming, let running steps finish for `worker.shutdownGracePeriod` (8 s, inside Docker's default 10 s), then interrupt them and leave them `RUNNING` rather than failing their workflow. Logs only for now; metrics later. | M0 commit 6 |
+| 36 | Backoff | Exponential with a cap, no jitter (3.5). Computed by `Backoff.delay` in its own `backoff` package; the database adds it to its own clock to set `next_run_at`. | 3.5, M0 commit 7 |
+| 37 | Attempt counting | Two counters on `steps`: `attempts` (whole life; numbers each claim and is what `ClaimedStep.attempt` reports) and `round_attempts` (since the workflow was last started; counted against `maxRetries`, reset by manual retry). Both kept for now, to be cut later if one proves unnecessary. | 4.2, M0 commit 7 |
+| 38 | Retry scheduling | A claim picks `PENDING` steps and `RETRYING` steps whose `next_run_at` has passed, in the same order and single statement as before. A retryable failure with budget left, in a still-running workflow, makes the step `RETRYING` and keeps its latest error; otherwise the step and workflow fail. `started_at` is the first claim; `finished_at` is set only when the step ends; success clears the error. | 4.4, M0 commit 7 |
+| 39 | Errors that skip retries | Handlers throw `RetryableStepException` or `NonRetryableStepException` (both extend `StepFailureException`, in an `exception` package). Invalid input and an unacceptable output are not retryable; any other exception is treated as retryable, since retries are bounded. `WorkSource.fail` takes a `retryable` flag. | M0 commit 7 |
+| 40 | Fencing by attempt | `complete` and `fail` also require the claim's attempt number, not only the worker id, so a late report from an earlier attempt can't overwrite the current one. Leases (commit 9) build on this. | 3.4, M0 commit 7 |

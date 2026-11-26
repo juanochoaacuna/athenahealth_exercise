@@ -15,8 +15,11 @@ import java.util.function.Predicate;
 /** In-memory {@link WorkSource} for worker tests: hands out queued steps and records what is reported. */
 final class FakeWorkSource implements WorkSource {
 
-    /** A reported outcome: {@code "complete"} with the output, or {@code "fail"} with the error. */
-    record Report(ClaimedStep step, String kind, Object payload) {}
+    /**
+     * A reported outcome: {@code "complete"} with the output, or {@code "fail"} with the error and whether it is
+     * retryable ({@code null} for completions).
+     */
+    record Report(ClaimedStep step, String kind, Object payload, Boolean retryable) {}
 
     private final Queue<ClaimedStep> ready = new ConcurrentLinkedQueue<>();
     private final Queue<ClaimedStep> claimed = new ConcurrentLinkedQueue<>();
@@ -58,12 +61,12 @@ final class FakeWorkSource implements WorkSource {
 
     @Override
     public boolean complete(ClaimedStep step, Map<String, Object> output) {
-        return record(new Report(step, "complete", output));
+        return record(new Report(step, "complete", output, null));
     }
 
     @Override
-    public boolean fail(ClaimedStep step, String error) {
-        return record(new Report(step, "fail", error));
+    public boolean fail(ClaimedStep step, String error, boolean retryable) {
+        return record(new Report(step, "fail", error, retryable));
     }
 
     private boolean record(Report report) {

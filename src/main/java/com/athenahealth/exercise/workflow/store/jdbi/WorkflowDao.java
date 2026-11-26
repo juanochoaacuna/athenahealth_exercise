@@ -82,7 +82,7 @@ interface WorkflowDao {
 
     @SqlQuery("""
             SELECT s.workflow_id, s.step_id, s.type, s.input, s.status,
-                   s.worker_id, s.output, s.error, s.started_at, s.finished_at,
+                   s.attempts, s.round_attempts, s.next_run_at, s.worker_id, s.output, s.error, s.started_at, s.finished_at,
                    s.max_retries, s.initial_backoff_ms, s.max_backoff_ms, s.backoff_multiplier AS multiplier,
                    COALESCE(ARRAY_AGG(d.depends_on_step_id ORDER BY d.depends_on_step_id)
                             FILTER (WHERE d.depends_on_step_id IS NOT NULL), '{}') AS depends_on

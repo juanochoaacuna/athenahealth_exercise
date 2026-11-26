@@ -87,6 +87,26 @@ class MigrationsTest {
         }));
     }
 
+    @Test
+    void attemptCountersStartAtZeroAndStayConsistent() {
+        PostgresTestDatabase.jdbi().useHandle(handle -> {
+            UUID workflowId = insertWorkflow(handle, "PENDING");
+            UUID stepId = UUID.randomUUID();
+            insertStep(handle, workflowId, stepId, "PENDING");
+            assertEquals(List.of(0, 0), handle.createQuery(
+                            "SELECT unnest(ARRAY[attempts, round_attempts]) FROM steps WHERE step_id = :id")
+                    .bind("id", stepId).mapTo(Integer.class).list());
+        });
+        for (String counters : List.of("attempts = 1, round_attempts = 2", "round_attempts = -1, attempts = 0")) {
+            assertThrows(UnableToExecuteStatementException.class, () -> PostgresTestDatabase.jdbi().useHandle(handle -> {
+                UUID workflowId = insertWorkflow(handle, "PENDING");
+                UUID stepId = UUID.randomUUID();
+                insertStep(handle, workflowId, stepId, "PENDING");
+                handle.createUpdate("UPDATE steps SET " + counters + " WHERE step_id = :id").bind("id", stepId).execute();
+            }), counters);
+        }
+    }
+
     private static int appliedChangesets() {
         return PostgresTestDatabase.jdbi().withHandle(handle ->
                 handle.createQuery("SELECT count(*) FROM databasechangelog").mapTo(Integer.class).one());

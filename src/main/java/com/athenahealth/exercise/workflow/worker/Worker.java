@@ -2,6 +2,7 @@ package com.athenahealth.exercise.workflow.worker;
 
 import com.athenahealth.exercise.workflow.LimitsConfiguration;
 import com.athenahealth.exercise.workflow.WorkerConfiguration;
+import com.athenahealth.exercise.workflow.exception.StepFailureException;
 import com.athenahealth.exercise.workflow.steps.StepHandlerRegistry;
 import com.athenahealth.exercise.workflow.work.ClaimedStep;
 import com.athenahealth.exercise.workflow.work.WorkSource;
@@ -136,8 +137,9 @@ public final class Worker implements Managed {
             Thread.currentThread().interrupt();
             return false;
         } catch (Exception e) {
-            LOG.warn("{} failed", name, e);
-            report(step, "failure", () -> workSource.fail(step, errorMessage(e)));
+            boolean retryable = isRetryable(e);
+            LOG.warn("{} failed ({})", name, retryable ? "retryable" : "not retryable", e);
+            report(step, "failure", () -> workSource.fail(step, errorMessage(e), retryable));
             return true;
         }
 
@@ -145,7 +147,8 @@ public final class Worker implements Managed {
         Optional<String> outputProblem = checkOutput(output);
         if (outputProblem.isPresent()) {
             LOG.warn("{} produced an unacceptable output: {}", name, outputProblem.get());
-            report(step, "failure", () -> workSource.fail(step, outputProblem.get()));
+            // The same output would come back on every attempt.
+            report(step, "failure", () -> workSource.fail(step, outputProblem.get(), false));
         } else {
             LOG.info("{} completed in {} ms", name, elapsedMillis);
             report(step, "completion", () -> workSource.complete(step, output));
@@ -209,6 +212,14 @@ public final class Worker implements Managed {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    /**
+     * Whether a handler's exception is worth another attempt: as the handler says for a {@link StepFailureException};
+     * otherwise yes, since an unexpected error may well be a one-off and retries are bounded anyway.
+     */
+    static boolean isRetryable(Exception e) {
+        return !(e instanceof StepFailureException failure) || failure.isRetryable();
     }
 
     /** The error stored on a failed step: exception type and message. The full stack trace goes to the log. */

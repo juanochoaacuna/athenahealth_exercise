@@ -3,8 +3,10 @@ package com.athenahealth.exercise.workflow.work.jdbi;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.athenahealth.exercise.workflow.definition.RetryPolicy;
 import com.athenahealth.exercise.workflow.definition.StepDefinition;
 import com.athenahealth.exercise.workflow.definition.StepType;
 import com.athenahealth.exercise.workflow.definition.WorkflowDefinition;
@@ -77,6 +79,8 @@ class JdbiWorkSourceTest {
             Step step = step(workflowId, A);
             assertEquals(StepStatus.RUNNING, step.status());
             assertEquals(WORKER, step.workerId());
+            assertEquals(1, step.attempts());
+            assertEquals(1, step.roundAttempts());
             assertNotNull(step.startedAt());
             Workflow workflow = store.findWorkflow(workflowId).orElseThrow();
             assertEquals(WorkflowStatus.RUNNING, workflow.status());
@@ -163,7 +167,7 @@ class JdbiWorkSourceTest {
 
             assertTrue(work.complete(claimed, Map.of()));
             assertFalse(work.complete(claimed, Map.of()));
-            assertFalse(work.fail(claimed, "too late"));
+            assertFalse(work.fail(claimed, "too late", false));
         }
 
         @Test
@@ -210,11 +214,11 @@ class JdbiWorkSourceTest {
     class Failing {
 
         @Test
-        void failsTheStepAndTheWorkflowWithTheError() {
+        void aNonRetryableFailureFailsTheStepAndTheWorkflowWithTheError() {
             UUID workflowId = store.create(single()).id();
             ClaimedStep claimed = work.claim(WORKER).orElseThrow();
 
-            assertTrue(work.fail(claimed, "boom"));
+            assertTrue(work.fail(claimed, "boom", false));
 
             Step step = step(workflowId, A);
             assertEquals(StepStatus.FAILED, step.status());
@@ -233,7 +237,7 @@ class JdbiWorkSourceTest {
             ClaimedStep first = work.claim(WORKER).orElseThrow();
             ClaimedStep second = work.claim(WORKER).orElseThrow();
 
-            work.fail(first, "boom");
+            work.fail(first, "boom", false);
 
             assertEquals(Optional.empty(), work.claim(WORKER), "D is never started");
             assertTrue(work.complete(second, Map.of("late", true)), "a running sibling may still finish");
@@ -250,11 +254,152 @@ class JdbiWorkSourceTest {
             ClaimedStep c = work.claim(WORKER).orElseThrow();
             assertEquals(List.of(uuid(B), uuid(C)), List.of(b.stepId(), c.stepId()));
 
-            work.fail(b, "first problem");
-            work.fail(c, "second problem");
+            work.fail(b, "first problem", false);
+            work.fail(c, "second problem", false);
 
             assertEquals("step " + B + ": first problem\nstep " + C + ": second problem",
                     store.findWorkflow(workflowId).orElseThrow().error());
+        }
+    }
+
+    @Nested
+    class Retrying {
+
+        /** Long enough that a scheduled retry is never due by itself during a test. */
+        private static final long MINUTE = 60_000;
+
+        @Test
+        void aRetryableFailureSchedulesTheNextAttemptAfterTheBackoff() {
+            UUID workflowId = store.create(single(new RetryPolicy(2, MINUTE, MINUTE, 2.0))).id();
+            ClaimedStep claimed = work.claim(WORKER).orElseThrow();
+
+            assertTrue(work.fail(claimed, "boom", true));
+
+            Step step = step(workflowId, A);
+            assertEquals(StepStatus.RETRYING, step.status());
+            assertEquals("boom", step.error());
+            assertNull(step.finishedAt());
+            assertEquals(60.0, secondsUntilNextRun(workflowId, A), 1.0);
+            Workflow workflow = store.findWorkflow(workflowId).orElseThrow();
+            assertEquals(WorkflowStatus.RUNNING, workflow.status());
+            assertNull(workflow.error());
+            assertEquals(Optional.empty(), work.claim(WORKER), "not before the backoff has passed");
+        }
+
+        @Test
+        void aDueRetryIsClaimedAsTheNextAttempt() {
+            UUID workflowId = store.create(single(new RetryPolicy(2, MINUTE, MINUTE, 2.0))).id();
+            ClaimedStep first = work.claim(WORKER).orElseThrow();
+            work.fail(first, "boom", true);
+            Step failedOnce = step(workflowId, A);
+            makeDue(workflowId);
+
+            ClaimedStep second = work.claim("worker-2").orElseThrow();
+
+            assertEquals(2, second.attempt());
+            Step step = step(workflowId, A);
+            assertEquals(StepStatus.RUNNING, step.status());
+            assertEquals(2, step.attempts());
+            assertEquals(2, step.roundAttempts());
+            assertEquals("worker-2", step.workerId());
+            assertNull(step.nextRunAt());
+            assertEquals(failedOnce.startedAt(), step.startedAt(), "started_at is the first claim");
+        }
+
+        @Test
+        void theBackoffGrowsWithEachFailedAttemptUpToItsCap() {
+            UUID workflowId = store.create(single(new RetryPolicy(3, 10_000, 15_000, 2.0))).id();
+
+            work.fail(work.claim(WORKER).orElseThrow(), "first", true);
+            assertEquals(10.0, secondsUntilNextRun(workflowId, A), 1.0);
+            makeDue(workflowId);
+
+            work.fail(work.claim(WORKER).orElseThrow(), "second", true);
+            assertEquals(15.0, secondsUntilNextRun(workflowId, A), 1.0, "20 s, capped at 15 s");
+        }
+
+        @Test
+        void runningOutOfRetriesFailsTheStepAndTheWorkflow() {
+            UUID workflowId = store.create(single(new RetryPolicy(1, MINUTE, MINUTE, 2.0))).id();
+            work.fail(work.claim(WORKER).orElseThrow(), "first", true);
+            makeDue(workflowId);
+
+            assertTrue(work.fail(work.claim(WORKER).orElseThrow(), "second", true));
+
+            Step step = step(workflowId, A);
+            assertEquals(StepStatus.FAILED, step.status());
+            assertEquals("second", step.error());
+            assertEquals(2, step.attempts(), "maxRetries 1 means 2 attempts");
+            Workflow workflow = store.findWorkflow(workflowId).orElseThrow();
+            assertEquals(WorkflowStatus.FAILED, workflow.status());
+            assertEquals("step " + A + ": second", workflow.error());
+        }
+
+        @Test
+        void withNoRetriesTheFirstFailureIsFinal() {
+            UUID workflowId = store.create(single(new RetryPolicy(0, MINUTE, MINUTE, 2.0))).id();
+
+            work.fail(work.claim(WORKER).orElseThrow(), "boom", true);
+
+            assertEquals(StepStatus.FAILED, step(workflowId, A).status());
+            assertEquals(WorkflowStatus.FAILED, store.findWorkflow(workflowId).orElseThrow().status());
+        }
+
+        @Test
+        void aNonRetryableFailureIsFinalEvenWithRetriesLeft() {
+            UUID workflowId = store.create(single(new RetryPolicy(5, MINUTE, MINUTE, 2.0))).id();
+
+            work.fail(work.claim(WORKER).orElseThrow(), "bad input", false);
+
+            Step step = step(workflowId, A);
+            assertEquals(StepStatus.FAILED, step.status());
+            assertEquals(1, step.attempts());
+            assertEquals(WorkflowStatus.FAILED, store.findWorkflow(workflowId).orElseThrow().status());
+        }
+
+        @Test
+        void aStepOfAnAlreadyFailedWorkflowIsNotRetried() {
+            UUID workflowId = store.create(diamond()).id();
+            work.complete(work.claim(WORKER).orElseThrow(), Map.of());
+            ClaimedStep b = work.claim(WORKER).orElseThrow();
+            ClaimedStep c = work.claim(WORKER).orElseThrow();
+            work.fail(b, "fatal", false);
+
+            assertTrue(work.fail(c, "transient", true));
+
+            assertEquals(StepStatus.FAILED, step(workflowId, C).status(), "its workflow will never run it again");
+            assertEquals("step " + B + ": fatal\nstep " + C + ": transient",
+                    store.findWorkflow(workflowId).orElseThrow().error());
+        }
+
+        @Test
+        void succeedingOnALaterAttemptClearsTheError() {
+            UUID workflowId = store.create(single(new RetryPolicy(2, MINUTE, MINUTE, 2.0))).id();
+            work.fail(work.claim(WORKER).orElseThrow(), "boom", true);
+            makeDue(workflowId);
+
+            assertTrue(work.complete(work.claim(WORKER).orElseThrow(), Map.of("ok", true)));
+
+            Step step = step(workflowId, A);
+            assertEquals(StepStatus.COMPLETED, step.status());
+            assertNull(step.error());
+            assertEquals(WorkflowStatus.COMPLETED, store.findWorkflow(workflowId).orElseThrow().status());
+        }
+
+        @Test
+        void aReportFromAnEarlierAttemptIsRejected() {
+            UUID workflowId = store.create(single(new RetryPolicy(2, MINUTE, MINUTE, 2.0))).id();
+            ClaimedStep first = work.claim(WORKER).orElseThrow();
+            work.fail(first, "boom", true);
+            makeDue(workflowId);
+            ClaimedStep second = work.claim(WORKER).orElseThrow(); // same worker, later attempt
+
+            assertFalse(work.complete(first, Map.of("stale", true)));
+            assertFalse(work.fail(first, "stale", true));
+            assertEquals(StepStatus.RUNNING, step(workflowId, A).status());
+
+            assertTrue(work.complete(second, Map.of("fresh", true)));
+            assertEquals(Map.of("fresh", true), step(workflowId, A).output());
         }
     }
 
@@ -270,7 +415,11 @@ class JdbiWorkSourceTest {
     }
 
     private static WorkflowDefinition single() {
-        return new WorkflowDefinition("single", List.of(new StepDefinition(A, "echo", null, null, null)));
+        return single(null);
+    }
+
+    private static WorkflowDefinition single(RetryPolicy retry) {
+        return new WorkflowDefinition("single", List.of(new StepDefinition(A, "echo", null, null, retry)));
     }
 
     private static WorkflowDefinition independentSteps(int count) {
@@ -299,6 +448,27 @@ class JdbiWorkSourceTest {
                 .bind("id", id)
                 .execute());
         return id;
+    }
+
+    /** Makes every scheduled retry of the workflow due now, instead of waiting for its backoff. */
+    private static void makeDue(UUID workflowId) {
+        PostgresTestDatabase.jdbi().useHandle(handle -> handle
+                .createUpdate("UPDATE steps SET next_run_at = now() WHERE workflow_id = :id AND status = 'RETRYING'")
+                .bind("id", workflowId)
+                .execute());
+    }
+
+    /** How far away a step's next run is, measured on the database clock. */
+    private static double secondsUntilNextRun(UUID workflowId, String stepId) {
+        return PostgresTestDatabase.jdbi().withHandle(handle -> handle
+                .createQuery("""
+                        SELECT EXTRACT(EPOCH FROM next_run_at - now())::float8
+                        FROM steps WHERE workflow_id = :workflowId AND step_id = :stepId
+                        """)
+                .bind("workflowId", workflowId)
+                .bind("stepId", uuid(stepId))
+                .mapTo(Double.class)
+                .one());
     }
 
     private Step step(UUID workflowId, String stepId) {
