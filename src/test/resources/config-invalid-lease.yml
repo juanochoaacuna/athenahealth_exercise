@@ -1,0 +1,7 @@
+# renewInterval longer than half the lease: rejected.
+database:
+  driverClass: org.postgresql.Driver
+  url: jdbc:postgresql://localhost:5432/workflow
+worker:
+  leaseDuration: 10 seconds
+  renewInterval: 6 seconds

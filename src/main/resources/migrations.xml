@@ -14,4 +14,5 @@
     <include file="migrations/002-step-execution-state.xml" relativeToChangelogFile="true"/>
     <include file="migrations/003-step-retries.xml" relativeToChangelogFile="true"/>
     <include file="migrations/004-step-executions.xml" relativeToChangelogFile="true"/>
+    <include file="migrations/005-step-leases.xml" relativeToChangelogFile="true"/>
 </databaseChangeLog>

@@ -228,10 +228,10 @@ erDiagram
         int attempts "lifetime count, doubles as fencing token"
         int round_attempts "reset on manual retry"
         timestamp next_run_at "when it may next run"
-        string lease_owner
+        string worker_id "current claim's worker, the lease owner"
         timestamp lease_expires_at
         document output
-        string last_error
+        string error "latest attempt's error"
     }
     STEP_DEPENDENCY {
         id workflow_id
@@ -344,6 +344,7 @@ Every resource the system consumes has an explicit, configurable limit. Limits l
 | `worker.concurrency` | Steps one worker runs at once (env `WORKER_CONCURRENCY`) | 4 |
 | `worker.pollInterval` / `worker.errorBackoff` | Idle wait / wait after a database error | 500 ms / 5 s |
 | `worker.shutdownGracePeriod` | Time running steps get to finish on shutdown | 8 s |
+| `worker.leaseDuration` / `worker.renewInterval` | How long a claim reserves a step unless renewed / how often leases are renewed and expired ones recovered (at most half the lease) | 10 s / 3 s |
 
 ### 5.2 Number of workers
 
@@ -371,7 +372,7 @@ The operator keeps the following in mind when scaling, since every worker costs 
   - Workers back off and retry, and their in-flight steps self-fence (section 3.4).
   - The API returns a clear "unavailable" error instead of hanging.
   - Nothing is lost, and work resumes when the store returns.
-- **Graceful shutdown.** On shutdown a worker stops claiming, finishes in-flight steps within a grace period, and then releases its step leases. If it is killed instead, its leases expire and the work is retried (at-least-once).
+- **Graceful shutdown.** On shutdown a worker stops claiming, finishes in-flight steps within a grace period, and then interrupts the rest, leaving them `RUNNING`. Their leases are no longer renewed, so they expire and the work is retried (at-least-once), exactly as if the worker had been killed.
 - **Health checks.** The API and workers both report liveness and readiness. A worker is ready when the store is reachable.
 - **Startup in any order.** Processes wait for the store to become available. Schema setup happens once, in the migration operation, and is idempotent.
 - **Everything bounded inside a process.** Retries, backoff, payloads, DAG size, per-worker concurrency and connections all have caps. No unbounded in-memory queues. (The number of workers is bounded by deployment, see 5.2.)
@@ -528,3 +529,9 @@ Decided in review on 2026-11-25.
 | 39 | Errors that skip retries | Handlers throw `RetryableStepException` or `NonRetryableStepException` (both extend `StepFailureException`, in an `exception` package). Invalid input and an unacceptable output are not retryable; any other exception is treated as retryable, since retries are bounded. `WorkSource.fail` takes a `retryable` flag. | M0 commit 7 |
 | 40 | Fencing by attempt | `complete` and `fail` also require the claim's attempt number, not only the worker id, so a late report from an earlier attempt can't overwrite the current one. Leases (commit 9) build on this. | 3.4, M0 commit 7 |
 | 41 | Execution history | A `step_executions` table, one row per attempt, keyed by `(workflow_id, step_id, attempt)` with a foreign key to `steps`. Opened as `RUNNING` by the claim statement itself and closed (`COMPLETED`/`FAILED`, with error and `retryable`) in the reporting transaction, so in-flight and abandoned attempts are visible. No output column: the successful attempt's output is on the step, which stays the current-state summary. Rejected reports don't touch history. Read with `WorkflowStore.findExecutions`, in start order. No retention policy (out of scope). | 4.2, M0 commit 8 |
+| 42 | Lease storage | One column, `steps.lease_expires_at`, set by the claim on the database clock. `worker_id` is the lease owner and `attempts` the fencing token. Cleared when the step leaves `RUNNING`. | 3.4, 4.2, M0 commit 9 |
+| 43 | Lease renewal and self-fencing | One lease-keeper thread per worker renews all its running claims in a single `UPDATE` every `worker.renewInterval`; `WorkSource.renew` returns the claims no longer held. A step whose lease is lost (reported lost, or renewals failing until it would expire before the next try, on the worker's monotonic clock) is dropped: its thread is interrupted and nothing is reported. Another worker picks it up. A step whose report was given up is no longer renewed. | 3.4, M0 commit 9 |
+| 44 | Recovery | `WorkSource.recoverExpired`, run by every worker's lease keeper on each tick (leaderless). Each expired step, rechecked under the workflow lock, gets an `ABANDONED` history row ("lease expired: worker X stopped renewing it") and is then treated as a retryable failure: `RETRYING` with backoff, or `FAILED` with its workflow when out of retries. Up to 100 steps per tick. | 3.4, 4.4, M0 commit 9 |
+| 45 | Late reports | A report after the lease expired but before recovery is accepted (the attempt check still applies), and an expired lease can still be renewed until then. After recovery, reports and renewals of that claim are rejected. | 3.4, M0 commit 9 |
+| 46 | Shutdown and leases | Nothing special: steps interrupted after the grace period stay `RUNNING`, their leases expire and recovery takes them over like any crash. | 5.4, M0 commit 9 |
+| 47 | Lease settings | `worker.leaseDuration` (10 s) and `worker.renewInterval` (3 s), with validation that the interval is at most half the lease, so one late or failed renewal doesn't lose it. | 5.1, M0 commit 9 |

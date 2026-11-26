@@ -46,14 +46,20 @@ class WorkerEndToEndTest {
     @BeforeEach
     void startWorker() {
         PostgresTestDatabase.truncateAll();
+        worker = newWorker();
+        worker.start();
+    }
+
+    private static Worker newWorker() {
         WorkerConfiguration config = new WorkerConfiguration();
         config.setId("e2e-worker");
         config.setConcurrency(4);
         config.setPollInterval(Duration.milliseconds(50));
+        config.setLeaseDuration(Duration.seconds(2));
+        config.setRenewInterval(Duration.milliseconds(100));
         LimitsConfiguration limits = new LimitsConfiguration();
-        worker = new Worker(new JdbiWorkSource(PostgresTestDatabase.jdbi()), StepHandlerRegistry.defaults(limits),
-                Jackson.newObjectMapper(), config, limits);
-        worker.start();
+        return new Worker(new JdbiWorkSource(PostgresTestDatabase.jdbi(), config.getLeaseDuration().toJavaDuration()),
+                StepHandlerRegistry.defaults(limits), Jackson.newObjectMapper(), config, limits);
     }
 
     @AfterEach
@@ -134,6 +140,29 @@ class WorkerEndToEndTest {
         assertEquals(WorkflowStatus.FAILED, workflow.status());
         assertEquals("step " + A + ": InvalidStepInputException: invalid input: millis: is required", workflow.error());
         assertEquals(1, step(store.findSteps(id), A).attempts());
+    }
+
+    @Test
+    void aStepWhoseWorkerDiedIsRecoveredAndTheWorkflowFinishes() throws Exception {
+        worker.stop(); // so the dead worker below gets step A
+        UUID id = store.create(new WorkflowDefinition("crash", List.of(
+                new StepDefinition(A, "echo", Map.of("n", 1), null, FAST_RETRIES),
+                new StepDefinition(B, "echo", null, List.of(A), null)))).id();
+        // Claims A with a short lease, then "dies": never renews, never reports.
+        new JdbiWorkSource(PostgresTestDatabase.jdbi(), java.time.Duration.ofMillis(300)).claim("dead-worker")
+                .orElseThrow();
+
+        worker = newWorker();
+        worker.start();
+        Workflow workflow = awaitFinished(id);
+
+        assertEquals(WorkflowStatus.COMPLETED, workflow.status());
+        List<StepExecution> historyOfA = store.findExecutions(id).stream()
+                .filter(execution -> execution.stepId().equals(UUID.fromString(A)))
+                .toList();
+        assertEquals(List.of(ExecutionStatus.ABANDONED, ExecutionStatus.COMPLETED),
+                historyOfA.stream().map(StepExecution::status).toList());
+        assertEquals(List.of("dead-worker", "e2e-worker"), historyOfA.stream().map(StepExecution::workerId).toList());
     }
 
     private Workflow awaitFinished(UUID id) throws InterruptedException {

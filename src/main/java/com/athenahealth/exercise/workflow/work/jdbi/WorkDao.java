@@ -5,6 +5,7 @@ import com.athenahealth.exercise.workflow.definition.RetryPolicy;
 import com.athenahealth.exercise.workflow.store.ExecutionStatus;
 import com.athenahealth.exercise.workflow.store.WorkflowStatus;
 import com.athenahealth.exercise.workflow.work.ClaimedStep;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -23,10 +24,12 @@ interface WorkDao {
     /**
      * Claims the next ready step in a single statement:
      * <ol>
-     *   <li>{@code next} picks a ready step ({@code PENDING}, or {@code RETRYING} and due) and locks it. {@code SKIP LOCKED} makes concurrent claimers pass over
-     *       steps another transaction is claiming, so no two claim the same step and none waits on another.</li>
-     *   <li>{@code claimed} marks it {@code RUNNING} and counts the attempt. The new attempt number identifies this
-     *       claim: reports must carry it (see {@link #complete} and {@link #fail}).</li>
+     *   <li>{@code next} picks a ready step ({@code PENDING}, or {@code RETRYING} and due) and locks it.
+     *       {@code SKIP LOCKED} makes concurrent claimers pass over steps another transaction is claiming, so no two
+     *       claim the same step and none waits on another.</li>
+     *   <li>{@code claimed} marks it {@code RUNNING}, counts the attempt and leases it to the worker for
+     *       {@code leaseMillis}. The new attempt number identifies this claim: reports must carry it (see
+     *       {@link #complete} and {@link #fail}).</li>
      *   <li>{@code opened} starts the attempt's entry in the execution history.</li>
      *   <li>{@code started} marks its workflow {@code RUNNING} if this is its first step.</li>
      *   <li>The final select adds the outputs of the steps it depends on.</li>
@@ -53,7 +56,8 @@ interface WorkDao {
                 UPDATE steps s
                 SET status = 'RUNNING', worker_id = :workerId,
                     attempts = s.attempts + 1, round_attempts = s.round_attempts + 1, next_run_at = NULL,
-                    started_at = COALESCE(s.started_at, now())
+                    started_at = COALESCE(s.started_at, now()),
+                    lease_expires_at = now() + :leaseMillis * interval '1 millisecond'
                 FROM next
                 WHERE s.workflow_id = next.workflow_id AND s.step_id = next.step_id
                 RETURNING s.workflow_id, s.step_id, s.type, s.input, s.worker_id, s.attempts
@@ -78,7 +82,46 @@ interface WorkDao {
             FROM claimed c
             """)
     @RegisterConstructorMapper(ClaimedStep.class)
-    Optional<ClaimedStep> claim(@Bind("workerId") String workerId);
+    Optional<ClaimedStep> claim(@Bind("workerId") String workerId, @Bind("leaseMillis") long leaseMillis);
+
+    /**
+     * Pushes the leases of the given claims {@code leaseMillis} into the future, for those still running under that
+     * claim (same worker and attempt), even if their lease has already expired but nobody has recovered them yet.
+     * The arrays describe one claim per index.
+     *
+     * @return the claims that were renewed
+     */
+    @SqlQuery("""
+            UPDATE steps s
+            SET lease_expires_at = now() + :leaseMillis * interval '1 millisecond'
+            FROM unnest(:workflowIds, :stepIds, :workerIds, :attempts) AS c(workflow_id, step_id, worker_id, attempt)
+            WHERE s.workflow_id = c.workflow_id AND s.step_id = c.step_id
+              AND s.status = 'RUNNING' AND s.worker_id = c.worker_id AND s.attempts = c.attempt
+            RETURNING s.workflow_id, s.step_id, s.worker_id, s.attempts AS attempt
+            """)
+    @RegisterConstructorMapper(ClaimKey.class)
+    List<ClaimKey> renew(@Bind("workflowIds") UUID[] workflowIds,
+                         @Bind("stepIds") UUID[] stepIds,
+                         @Bind("workerIds") String[] workerIds,
+                         @Bind("attempts") int[] attempts,
+                         @Bind("leaseMillis") long leaseMillis);
+
+    /** Identifies one claim of a step: the step, the worker holding it, and the attempt number. */
+    record ClaimKey(UUID workflowId, UUID stepId, String workerId, int attempt) {}
+
+    /**
+     * Running steps whose lease has expired, oldest expiry first, as the claims their workers held. Not locked:
+     * {@link #recover} checks each again under lock.
+     */
+    @SqlQuery("""
+            SELECT workflow_id, step_id, type, input, worker_id, attempts AS attempt, '{}'::jsonb AS dependency_outputs
+            FROM steps
+            WHERE status = 'RUNNING' AND lease_expires_at <= now()
+            ORDER BY lease_expires_at, workflow_id, step_id
+            LIMIT :limit
+            """)
+    @RegisterConstructorMapper(ClaimedStep.class)
+    List<ClaimedStep> findExpiredClaims(@Bind("limit") int limit);
 
     /**
      * Completes the step if {@code step} is still its current claim, and the workflow if this was its last step.
@@ -104,23 +147,48 @@ interface WorkDao {
     @Transaction
     default boolean fail(ClaimedStep step, String error, boolean retryable) {
         WorkflowStatus workflowStatus = lockWorkflow(step.workflowId()).orElse(null);
-        Optional<RunningStep> running = findRunningStep(step);
+        Optional<RunningStep> running = findRunningStep(step, false);
         if (running.isEmpty()) {
             return false;
         }
         closeExecution(step, ExecutionStatus.FAILED, error, retryable);
-        int roundAttempts = running.get().roundAttempts();
-        RetryPolicy retry = running.get().retry();
+        applyFailure(step, workflowStatus, running.get(), error, retryable);
+        return true;
+    }
+
+    /**
+     * Takes over a step whose worker stopped renewing its lease, if {@code abandoned} is still its claim and the lease
+     * is still expired (another worker may have recovered it first, or the owner renewed it just in time). The
+     * attempt is recorded as {@code ABANDONED} and counts as a retryable failure: the step is retried after its
+     * backoff if it has retries left, otherwise it fails, and with it the workflow.
+     */
+    @Transaction
+    default boolean recover(ClaimedStep abandoned) {
+        WorkflowStatus workflowStatus = lockWorkflow(abandoned.workflowId()).orElse(null);
+        Optional<RunningStep> running = findRunningStep(abandoned, true);
+        if (running.isEmpty()) {
+            return false;
+        }
+        String error = "lease expired: worker %s stopped renewing it".formatted(abandoned.workerId());
+        closeExecution(abandoned, ExecutionStatus.ABANDONED, error, true);
+        applyFailure(abandoned, workflowStatus, running.get(), error, true);
+        return true;
+    }
+
+    /** Retries the step after its backoff, or fails it and its workflow (see {@link #fail}). */
+    default void applyFailure(ClaimedStep step, WorkflowStatus workflowStatus, RunningStep running, String error,
+                              boolean retryable) {
+        int roundAttempts = running.roundAttempts();
+        RetryPolicy retry = running.retry();
         if (retryable && workflowStatus == WorkflowStatus.RUNNING && roundAttempts <= retry.maxRetries()) {
             scheduleRetry(step, error, Backoff.delay(retry, roundAttempts).toMillis());
         } else {
             markStepFailed(step, error);
             failWorkflow(step.workflowId());
         }
-        return true;
     }
 
-    /** What {@link #fail} needs to know about a step still running under the given claim. */
+    /** What {@link #fail} and {@link #recover} need to know about a step still running under the given claim. */
     record RunningStep(int roundAttempts, @Nested RetryPolicy retry) {}
 
     /**
@@ -130,20 +198,22 @@ interface WorkDao {
     @SqlQuery("SELECT status FROM workflows WHERE id = :workflowId FOR UPDATE")
     Optional<WorkflowStatus> lockWorkflow(@Bind("workflowId") UUID workflowId);
 
-    /** The step, if it is still running under this claim: same worker, same attempt. */
+    /** The step, if it is still running under this claim (same worker, same attempt) and, if asked, its lease expired. */
     @SqlQuery("""
             SELECT round_attempts,
                    max_retries, initial_backoff_ms, max_backoff_ms, backoff_multiplier AS multiplier
             FROM steps
             WHERE workflow_id = :step.workflowId AND step_id = :step.stepId
               AND status = 'RUNNING' AND worker_id = :step.workerId AND attempts = :step.attempt
+              AND (NOT :leaseExpired OR lease_expires_at <= now())
             """)
     @RegisterConstructorMapper(RunningStep.class)
-    Optional<RunningStep> findRunningStep(@BindMethods("step") ClaimedStep step);
+    Optional<RunningStep> findRunningStep(@BindMethods("step") ClaimedStep step,
+                                          @Bind("leaseExpired") boolean leaseExpired);
 
     @SqlUpdate("""
             UPDATE steps
-            SET status = 'COMPLETED', output = :output, error = NULL, finished_at = now()
+            SET status = 'COMPLETED', output = :output, error = NULL, finished_at = now(), lease_expires_at = NULL
             WHERE workflow_id = :step.workflowId AND step_id = :step.stepId
               AND status = 'RUNNING' AND worker_id = :step.workerId AND attempts = :step.attempt
             """)
@@ -171,7 +241,7 @@ interface WorkDao {
 
     @SqlUpdate("""
             UPDATE steps
-            SET status = 'FAILED', error = :error, finished_at = now()
+            SET status = 'FAILED', error = :error, finished_at = now(), lease_expires_at = NULL
             WHERE workflow_id = :step.workflowId AND step_id = :step.stepId
               AND status = 'RUNNING' AND worker_id = :step.workerId AND attempts = :step.attempt
             """)
@@ -180,7 +250,8 @@ interface WorkDao {
     /** Waits {@code delayMillis} on the database clock, then the step can be claimed again. Keeps the error. */
     @SqlUpdate("""
             UPDATE steps
-            SET status = 'RETRYING', error = :error, next_run_at = now() + :delayMillis * interval '1 millisecond'
+            SET status = 'RETRYING', error = :error, lease_expires_at = NULL,
+                next_run_at = now() + :delayMillis * interval '1 millisecond'
             WHERE workflow_id = :step.workflowId AND step_id = :step.stepId
               AND status = 'RUNNING' AND worker_id = :step.workerId AND attempts = :step.attempt
             """)

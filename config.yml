@@ -39,6 +39,8 @@ worker:
   pollInterval: 500 milliseconds          # wait between looks for work when idle
   errorBackoff: 5 seconds                 # wait when the database can't be reached
   shutdownGracePeriod: 8 seconds          # running steps may finish this long on shutdown
+  leaseDuration: 10 seconds               # a claimed step is reserved this long unless renewed; then others may take it over
+  renewInterval: 3 seconds                # how often leases are renewed and expired ones recovered; at most half of leaseDuration
 
 logging:
   level: INFO

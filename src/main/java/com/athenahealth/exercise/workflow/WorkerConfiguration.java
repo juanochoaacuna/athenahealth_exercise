@@ -1,8 +1,10 @@
 package com.athenahealth.exercise.workflow;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.dropwizard.util.Duration;
 import io.dropwizard.validation.MinDuration;
+import io.dropwizard.validation.ValidationMethod;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
@@ -27,6 +29,14 @@ public class WorkerConfiguration {
 
     @NotNull
     private Duration shutdownGracePeriod = Duration.seconds(8);
+
+    @NotNull
+    @MinDuration(value = 1, unit = TimeUnit.MILLISECONDS)
+    private Duration leaseDuration = Duration.seconds(10);
+
+    @NotNull
+    @MinDuration(value = 1, unit = TimeUnit.MILLISECONDS)
+    private Duration renewInterval = Duration.seconds(3);
 
     /** Identifies this worker in claims and logs. When absent, the host name plus a random suffix is used. */
     @JsonProperty
@@ -81,5 +91,38 @@ public class WorkerConfiguration {
     @JsonProperty
     public void setShutdownGracePeriod(Duration shutdownGracePeriod) {
         this.shutdownGracePeriod = shutdownGracePeriod;
+    }
+
+    /**
+     * How long a claimed step stays reserved for this worker without being renewed. If the worker stops renewing
+     * (it crashed, or lost the database), any worker may take the step over once this has passed.
+     */
+    @JsonProperty
+    public Duration getLeaseDuration() {
+        return leaseDuration;
+    }
+
+    @JsonProperty
+    public void setLeaseDuration(Duration leaseDuration) {
+        this.leaseDuration = leaseDuration;
+    }
+
+    /** How often the worker renews the leases of its running steps, and looks for expired leases to recover. */
+    @JsonProperty
+    public Duration getRenewInterval() {
+        return renewInterval;
+    }
+
+    @JsonProperty
+    public void setRenewInterval(Duration renewInterval) {
+        this.renewInterval = renewInterval;
+    }
+
+    /** At most half the lease, so one late or failed renewal doesn't lose it. */
+    @JsonIgnore
+    @ValidationMethod(message = "renewInterval must be at most half of leaseDuration")
+    public boolean isRenewIntervalAtMostHalfTheLease() {
+        return leaseDuration == null || renewInterval == null
+                || renewInterval.toNanoseconds() * 2 <= leaseDuration.toNanoseconds();
     }
 }

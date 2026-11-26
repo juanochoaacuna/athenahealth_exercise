@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -225,6 +226,72 @@ class WorkerTest {
     }
 
     @Test
+    void renewsTheLeasesOfRunningStepsAndRecoversExpiredOnes() throws Exception {
+        ClaimedStep slow = step(StepType.SLEEP, Map.of("millis", 300));
+        source.add(slow);
+
+        start(config(1));
+
+        assertEquals("complete", source.awaitReports(1, WAIT).get(0).kind());
+        List<Set<ClaimedStep>> renewals = source.renewals();
+        assertTrue(renewals.size() >= 3, "renewed every 20 ms during a 300 ms step: " + renewals.size());
+        assertTrue(renewals.stream().allMatch(claims -> claims.equals(Set.of(slow))), renewals.toString());
+        assertTrue(source.recoveryCount() >= 3, "recovery runs on every tick: " + source.recoveryCount());
+    }
+
+    @Test
+    void stopsRenewingAStepOnceItIsReported() throws Exception {
+        source.add(step(StepType.ECHO, Map.of()));
+        start(config(1));
+        source.awaitReports(1, WAIT);
+        int renewalsSoFar = source.renewals().size();
+
+        Thread.sleep(100);
+
+        assertEquals(renewalsSoFar, source.renewals().size(), "nothing is running, so nothing is renewed");
+    }
+
+    @Test
+    void dropsAStepWhoseLeaseIsLostAndCarriesOn() throws Exception {
+        source.loseLeases();
+        ClaimedStep next = step(StepType.ECHO, Map.of());
+        source.add(step(StepType.SLEEP, Map.of("millis", 60_000)));
+        source.add(next);
+
+        start(config(1));
+
+        List<Report> reports = source.awaitReports(1, WAIT);
+        assertEquals(List.of(next), reports.stream().map(Report::step).toList(),
+                "the sleep step is interrupted and not reported; the loop goes on to the next step");
+    }
+
+    @Test
+    void dropsAStepWhenRenewalsFailForTooLong() throws Exception {
+        source.failRenewals(Integer.MAX_VALUE);
+        WorkerConfiguration config = config(1);
+        config.setLeaseDuration(io.dropwizard.util.Duration.milliseconds(200));
+        config.setRenewInterval(io.dropwizard.util.Duration.milliseconds(50));
+        ClaimedStep next = step(StepType.ECHO, Map.of());
+        source.add(step(StepType.SLEEP, Map.of("millis", 60_000)));
+        source.add(next);
+
+        start(config);
+
+        List<Report> reports = source.awaitReports(1, WAIT);
+        assertEquals(List.of(next), reports.stream().map(Report::step).toList());
+    }
+
+    @Test
+    void keepsAStepWhenARenewalFailsOnlyBriefly() throws Exception {
+        source.failRenewals(2);
+        source.add(step(StepType.SLEEP, Map.of("millis", 300)));
+
+        start(config(1)); // 2 s lease, renewed every 20 ms: two failures are far from losing it
+
+        assertEquals(List.of("complete"), source.awaitReports(1, WAIT).stream().map(Report::kind).toList());
+    }
+
+    @Test
     void usesTheConfiguredIdOrGeneratesOne() {
         WorkerConfiguration named = config(1);
         named.setId("worker-7");
@@ -242,6 +309,8 @@ class WorkerTest {
         config.setConcurrency(concurrency);
         config.setPollInterval(io.dropwizard.util.Duration.milliseconds(10));
         config.setErrorBackoff(io.dropwizard.util.Duration.milliseconds(10));
+        config.setLeaseDuration(io.dropwizard.util.Duration.seconds(2));
+        config.setRenewInterval(io.dropwizard.util.Duration.milliseconds(20));
         return config;
     }
 

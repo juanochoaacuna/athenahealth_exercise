@@ -63,7 +63,7 @@ public class WorkflowApplication extends Application<WorkflowConfiguration> {
 
         services = new Services(
                 new JdbiWorkflowStore(jdbi),
-                new JdbiWorkSource(jdbi),
+                new JdbiWorkSource(jdbi, configuration.getWorker().getLeaseDuration().toJavaDuration()),
                 StepHandlerRegistry.defaults(configuration.getLimits()));
         // API resources are registered here in a later commit.
     }

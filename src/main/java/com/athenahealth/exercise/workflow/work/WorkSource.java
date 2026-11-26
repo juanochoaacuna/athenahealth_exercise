@@ -1,7 +1,9 @@
 package com.athenahealth.exercise.workflow.work;
 
+import java.util.Collection;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Where workers get steps to run and report their outcome. The worker depends only on this interface; how work is
@@ -13,7 +15,9 @@ import java.util.Optional;
 public interface WorkSource {
 
     /**
-     * Claims one step that is ready to run, if any, and marks it {@code RUNNING}. A step is ready when it is
+     * Claims one step that is ready to run, if any, marks it {@code RUNNING} and leases it to the worker: the worker
+     * must {@link #renew} the lease while it runs the step, or the step is eventually {@linkplain #recoverExpired
+     * recovered} by any worker. A step is ready when it is
      * {@code PENDING} (or {@code RETRYING} and its backoff has elapsed), every step it depends on is
      * {@code COMPLETED}, and its workflow has not failed. Among ready steps, those of the oldest workflow come first.
      * Claiming a workflow's first step marks the workflow {@code RUNNING}.
@@ -48,4 +52,22 @@ public interface WorkSource {
      * @return {@code false}, changing nothing, if the step is no longer running under this claim
      */
     boolean fail(ClaimedStep step, String error, boolean retryable);
+
+    /**
+     * Extends the leases of steps the caller is running. A claim whose lease already expired is still renewed if
+     * nobody has recovered the step yet.
+     *
+     * @return the claims that are no longer held (the step was recovered, or claimed again since): the caller should
+     *         stop running them and not report them
+     */
+    Set<ClaimedStep> renew(Collection<ClaimedStep> claims);
+
+    /**
+     * Recovers running steps whose lease has expired, because their worker crashed or can no longer reach the work
+     * source. Each such attempt is recorded as abandoned and counts as a retryable failure (see {@link #fail}). Any
+     * worker may call this; concurrent calls recover each step once.
+     *
+     * @return how many steps were recovered
+     */
+    int recoverExpired();
 }

@@ -16,9 +16,12 @@ import java.util.HexFormat;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -31,9 +34,16 @@ import org.slf4j.LoggerFactory;
  * running it with its handler, and reporting the outcome. A loop with nothing to do waits {@code pollInterval} and
  * looks again; when the work source fails, it waits {@code errorBackoff} and keeps going.
  *
+ * <p>Each claimed step is leased to this worker. A separate lease-keeper thread renews the leases of all running
+ * steps every {@code renewInterval}, in one call, and on the same tick recovers steps whose lease expired (their
+ * worker crashed or lost the work source). A step whose lease is lost is dropped: its thread is interrupted and its
+ * outcome is not reported, since another worker may already be running it. The lease counts as lost when the work
+ * source says so, or when renewals keep failing and the lease would expire before the next try (measured on this
+ * process's clock, conservatively).
+ *
  * <p>On {@link #stop()}: no new steps are claimed, running steps get {@code shutdownGracePeriod} to finish, and any
  * still running after that are interrupted and left {@code RUNNING}, not failed: being stopped isn't the step's
- * fault. Recovering such steps is the job of leases (a later commit).
+ * fault. Their leases are no longer renewed, so they expire and another worker recovers the steps.
  */
 public final class Worker implements Managed {
 
@@ -53,9 +63,14 @@ public final class Worker implements Managed {
     private final Duration errorBackoff;
     private final Duration shutdownGracePeriod;
     private final long maxOutputBytes;
+    private final Duration leaseDuration;
+    private final Duration renewInterval;
 
     private final CountDownLatch stopping = new CountDownLatch(1);
+    /** The steps being run right now, with the state of their leases. */
+    private final Map<ClaimedStep, Lease> running = new ConcurrentHashMap<>();
     private ExecutorService loops;
+    private ScheduledExecutorService leaseKeeper;
 
     public Worker(WorkSource workSource, StepHandlerRegistry stepHandlers, ObjectMapper objectMapper,
                   WorkerConfiguration worker, LimitsConfiguration limits) {
@@ -68,6 +83,8 @@ public final class Worker implements Managed {
         this.errorBackoff = worker.getErrorBackoff().toJavaDuration();
         this.shutdownGracePeriod = worker.getShutdownGracePeriod().toJavaDuration();
         this.maxOutputBytes = limits.getMaxPayloadSize().toBytes();
+        this.leaseDuration = worker.getLeaseDuration().toJavaDuration();
+        this.renewInterval = worker.getRenewInterval().toJavaDuration();
     }
 
     public String id() {
@@ -85,7 +102,11 @@ public final class Worker implements Managed {
         for (int i = 0; i < concurrency; i++) {
             loops.submit(this::loop);
         }
-        LOG.info("Worker {} running {} step(s) at a time", id, concurrency);
+        leaseKeeper = Executors.newSingleThreadScheduledExecutor(runnable -> new Thread(runnable, "lease-keeper"));
+        leaseKeeper.scheduleWithFixedDelay(this::keepLeases,
+                renewInterval.toMillis(), renewInterval.toMillis(), TimeUnit.MILLISECONDS);
+        LOG.info("Worker {} running {} step(s) at a time; leases of {} ms renewed every {} ms",
+                id, concurrency, leaseDuration.toMillis(), renewInterval.toMillis());
     }
 
     @Override
@@ -103,12 +124,15 @@ public final class Worker implements Managed {
                 LOG.warn("Some steps ignored the interruption and are still running");
             }
         }
+        leaseKeeper.shutdownNow();
+        leaseKeeper.awaitTermination(INTERRUPT_WAIT.toMillis(), TimeUnit.MILLISECONDS);
         LOG.info("Worker {} stopped", id);
     }
 
     private void loop() {
         while (!isStopping()) {
             Optional<ClaimedStep> claimed;
+            long claiming = System.nanoTime(); // the lease starts no earlier than this
             try {
                 claimed = workSource.claim(id);
             } catch (RuntimeException e) {
@@ -118,14 +142,27 @@ public final class Worker implements Managed {
             }
             if (claimed.isEmpty()) {
                 pause(pollInterval);
-            } else if (!run(claimed.get())) {
+            } else if (!run(claimed.get(), claiming)) {
                 return; // interrupted: shutting down
             }
         }
     }
 
-    /** Runs a step and reports its outcome. Returns {@code false} if interrupted, meaning the worker is stopping. */
-    private boolean run(ClaimedStep step) {
+    /**
+     * Runs a step and reports its outcome, unless its lease is lost meanwhile. Returns {@code false} if interrupted
+     * for shutdown, meaning the worker is stopping.
+     */
+    private boolean run(ClaimedStep step, long leaseStartedNanos) {
+        Lease lease = new Lease(Thread.currentThread(), leaseStartedNanos);
+        running.put(step, lease);
+        try {
+            return runLeased(step, lease);
+        } finally {
+            running.remove(step);
+        }
+    }
+
+    private boolean runLeased(ClaimedStep step, Lease lease) {
         String name = describe(step);
         LOG.info("Running {}", name);
         long started = System.nanoTime();
@@ -133,14 +170,23 @@ public final class Worker implements Managed {
         try {
             output = stepHandlers.execute(step);
         } catch (InterruptedException e) {
+            if (lease.finishExecuting()) {
+                return dropped(name);
+            }
             LOG.warn("Interrupted while running {}; it stays RUNNING", name);
             Thread.currentThread().interrupt();
             return false;
         } catch (Exception e) {
+            if (lease.finishExecuting()) {
+                return dropped(name);
+            }
             boolean retryable = isRetryable(e);
             LOG.warn("{} failed ({})", name, retryable ? "retryable" : "not retryable", e);
             report(step, "failure", () -> workSource.fail(step, errorMessage(e), retryable));
             return true;
+        }
+        if (lease.finishExecuting()) {
+            return dropped(name);
         }
 
         long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
@@ -154,6 +200,94 @@ public final class Worker implements Managed {
             report(step, "completion", () -> workSource.complete(step, output));
         }
         return true;
+    }
+
+    /** A step whose lease was lost ends here: nothing is reported, and the loop carries on with other work. */
+    private static boolean dropped(String name) {
+        Thread.interrupted(); // clear the interruption that stopped the step, so the loop isn't mistaken for stopping
+        LOG.warn("Dropped {}: its lease was lost, so its outcome is not reported", name);
+        return true;
+    }
+
+    /**
+     * One lease-keeper tick: renew the leases of the running steps, dropping those that are lost, then recover
+     * expired leases of any worker. Never throws, so the schedule keeps going.
+     */
+    private void keepLeases() {
+        try {
+            renewLeases();
+        } catch (RuntimeException e) {
+            LOG.error("Unexpected error while renewing leases", e);
+        }
+        try {
+            int recovered = workSource.recoverExpired();
+            if (recovered > 0) {
+                LOG.info("Recovered {} step(s) whose worker stopped renewing their lease", recovered);
+            }
+        } catch (RuntimeException e) {
+            LOG.warn("Could not recover expired leases: {}", e.toString());
+        }
+    }
+
+    private void renewLeases() {
+        Map<ClaimedStep, Lease> snapshot = Map.copyOf(running);
+        if (snapshot.isEmpty()) {
+            return;
+        }
+        long renewing = System.nanoTime(); // the renewed leases last at least leaseDuration from here
+        Set<ClaimedStep> lost;
+        try {
+            lost = workSource.renew(snapshot.keySet());
+        } catch (RuntimeException e) {
+            LOG.warn("Could not renew the leases of {} step(s): {}", snapshot.size(), e.toString());
+            snapshot.forEach((step, lease) -> {
+                // Without a successful renewal before the next tick, the lease may expire: stop before that.
+                if (renewing - lease.confirmedNanos + renewInterval.toNanos() >= leaseDuration.toNanos()) {
+                    LOG.warn("Could not renew the lease of {} in time; it may expire", describe(step));
+                    lease.drop();
+                }
+            });
+            return;
+        }
+        snapshot.forEach((step, lease) -> {
+            if (lost.contains(step)) {
+                LOG.warn("Lost the lease of {}: the step was recovered or claimed again", describe(step));
+                lease.drop();
+            } else {
+                lease.confirmedNanos = renewing;
+            }
+        });
+    }
+
+    /** The lease of a step being run: when it was last known to hold, and whether the step was dropped. */
+    private static final class Lease {
+
+        private final Thread thread;
+        /** The lease lasts at least {@code leaseDuration} from this {@link System#nanoTime()}. */
+        volatile long confirmedNanos;
+        private boolean executing = true;
+        private boolean dropped;
+
+        Lease(Thread thread, long confirmedNanos) {
+            this.thread = thread;
+            this.confirmedNanos = confirmedNanos;
+        }
+
+        /** Gives up the step: interrupts its handler if it is still executing. */
+        synchronized void drop() {
+            if (!dropped) {
+                dropped = true;
+                if (executing) {
+                    thread.interrupt();
+                }
+            }
+        }
+
+        /** Called when the handler returns or throws; from then on dropping no longer interrupts the thread. */
+        synchronized boolean finishExecuting() {
+            executing = false;
+            return dropped;
+        }
     }
 
     /** The output must be serializable as JSON and fit in {@code limits.maxPayloadSize}. */

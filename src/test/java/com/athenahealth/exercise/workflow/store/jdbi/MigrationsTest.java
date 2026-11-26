@@ -115,10 +115,11 @@ class MigrationsTest {
         PostgresTestDatabase.jdbi().useHandle(handle -> insertStep(handle, workflowId, stepId, "RUNNING"));
 
         PostgresTestDatabase.jdbi().useHandle(handle -> insertExecution(handle, workflowId, stepId, 1, "RUNNING"));
+        PostgresTestDatabase.jdbi().useHandle(handle -> insertExecution(handle, workflowId, stepId, 2, "ABANDONED"));
         assertThrows(UnableToExecuteStatementException.class, () -> PostgresTestDatabase.jdbi().useHandle(
                 handle -> insertExecution(handle, workflowId, UUID.randomUUID(), 1, "RUNNING")), "unknown step");
         assertThrows(UnableToExecuteStatementException.class, () -> PostgresTestDatabase.jdbi().useHandle(
-                handle -> insertExecution(handle, workflowId, stepId, 2, "DONE")), "unknown status");
+                handle -> insertExecution(handle, workflowId, stepId, 3, "DONE")), "unknown status");
         assertThrows(UnableToExecuteStatementException.class, () -> PostgresTestDatabase.jdbi().useHandle(
                 handle -> insertExecution(handle, workflowId, stepId, 0, "RUNNING")), "attempts start at 1");
         assertThrows(UnableToExecuteStatementException.class, () -> PostgresTestDatabase.jdbi().useHandle(

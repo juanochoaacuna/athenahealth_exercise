@@ -4,10 +4,12 @@ import com.athenahealth.exercise.workflow.work.ClaimedStep;
 import com.athenahealth.exercise.workflow.work.WorkSource;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Queue;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
@@ -26,7 +28,11 @@ final class FakeWorkSource implements WorkSource {
     private final Queue<Report> reports = new ConcurrentLinkedQueue<>();
     private final AtomicInteger claimFailures = new AtomicInteger();
     private final AtomicInteger reportFailures = new AtomicInteger();
+    private final AtomicInteger renewFailures = new AtomicInteger();
+    private final Queue<Set<ClaimedStep>> renewals = new ConcurrentLinkedQueue<>();
+    private final AtomicInteger recoveries = new AtomicInteger();
     private volatile boolean acceptReports = true;
+    private volatile boolean leasesLost;
 
     void add(ClaimedStep step) {
         ready.add(step);
@@ -45,6 +51,16 @@ final class FakeWorkSource implements WorkSource {
     /** Reports are recorded but answered with {@code false}, as if the claim were no longer valid. */
     void rejectReports() {
         acceptReports = false;
+    }
+
+    /** From now on, every renewal answers that the leases are lost. */
+    void loseLeases() {
+        leasesLost = true;
+    }
+
+    /** The next {@code count} renewals throw. */
+    void failRenewals(int count) {
+        renewFailures.set(count);
     }
 
     @Override
@@ -69,6 +85,21 @@ final class FakeWorkSource implements WorkSource {
         return record(new Report(step, "fail", error, retryable));
     }
 
+    @Override
+    public Set<ClaimedStep> renew(Collection<ClaimedStep> claims) {
+        if (renewFailures.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+            throw new IllegalStateException("database unavailable");
+        }
+        renewals.add(Set.copyOf(claims));
+        return leasesLost ? Set.copyOf(claims) : Set.of();
+    }
+
+    @Override
+    public int recoverExpired() {
+        recoveries.incrementAndGet();
+        return 0;
+    }
+
     private boolean record(Report report) {
         if (reportFailures.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
             throw new IllegalStateException("database unavailable");
@@ -79,6 +110,15 @@ final class FakeWorkSource implements WorkSource {
 
     List<Report> reports() {
         return new ArrayList<>(reports);
+    }
+
+    /** The claims passed to each successful renewal, in order. */
+    List<Set<ClaimedStep>> renewals() {
+        return new ArrayList<>(renewals);
+    }
+
+    int recoveryCount() {
+        return recoveries.get();
     }
 
     int claimedCount() {

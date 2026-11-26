@@ -49,7 +49,7 @@ class JdbiWorkSourceTest {
     private static final String D = "00000000-0000-0000-0000-00000000000d";
     private static final String WORKER = "worker-1";
 
-    private final WorkSource work = new JdbiWorkSource(PostgresTestDatabase.jdbi());
+    private final WorkSource work = new JdbiWorkSource(PostgresTestDatabase.jdbi(), java.time.Duration.ofMinutes(1));
     private final WorkflowStore store = new JdbiWorkflowStore(PostgresTestDatabase.jdbi());
     private final ExecutorService threads = Executors.newFixedThreadPool(8);
 
@@ -503,6 +503,193 @@ class JdbiWorkSourceTest {
         private static StepExecution only(List<StepExecution> executions) {
             assertEquals(1, executions.size(), executions.toString());
             return executions.get(0);
+        }
+    }
+
+    @Nested
+    class Leases {
+
+        private static final RetryPolicy TWO_RETRIES = new RetryPolicy(2, 60_000, 60_000, 2.0);
+
+        @Test
+        void aClaimLeasesTheStepToItsWorker() {
+            UUID workflowId = store.create(single()).id();
+
+            work.claim(WORKER).orElseThrow();
+
+            assertEquals(60.0, leaseSecondsLeft(workflowId, A), 1.0);
+        }
+
+        @Test
+        void renewingExtendsTheLease() {
+            UUID workflowId = store.create(single()).id();
+            ClaimedStep claimed = work.claim(WORKER).orElseThrow();
+            setLease(workflowId, "5 seconds");
+
+            assertEquals(Set.of(), work.renew(List.of(claimed)));
+
+            assertEquals(60.0, leaseSecondsLeft(workflowId, A), 1.0);
+        }
+
+        @Test
+        void renewingReportsTheClaimsNoLongerHeld() {
+            UUID workflowId = store.create(single(TWO_RETRIES)).id();
+            ClaimedStep first = work.claim(WORKER).orElseThrow();
+            work.fail(first, "boom", true);
+            makeDue(workflowId);
+            ClaimedStep second = work.claim(WORKER).orElseThrow();
+            ClaimedStep impostor = new ClaimedStep(second.workflowId(), second.stepId(), second.type(),
+                    second.input(), second.dependencyOutputs(), "someone-else", second.attempt());
+
+            assertEquals(Set.of(first, impostor), work.renew(List.of(first, second, impostor)));
+            assertEquals(Set.of(), work.renew(List.of()));
+        }
+
+        @Test
+        void recoveryLeavesLiveLeasesAlone() {
+            UUID workflowId = store.create(single()).id();
+            work.claim(WORKER).orElseThrow();
+
+            assertEquals(0, work.recoverExpired());
+
+            assertEquals(StepStatus.RUNNING, step(workflowId, A).status());
+        }
+
+        @Test
+        void anExpiredLeaseCanStillBeRenewedUntilItIsRecovered() {
+            UUID workflowId = store.create(single()).id();
+            ClaimedStep claimed = work.claim(WORKER).orElseThrow();
+            setLease(workflowId, "-1 second");
+
+            assertEquals(Set.of(), work.renew(List.of(claimed)));
+
+            assertEquals(0, work.recoverExpired());
+        }
+
+        @Test
+        void recoveryRecordsTheAttemptAsAbandonedAndSchedulesARetry() {
+            UUID workflowId = store.create(single(TWO_RETRIES)).id();
+            work.claim(WORKER).orElseThrow();
+            setLease(workflowId, "-1 second");
+
+            assertEquals(1, work.recoverExpired());
+
+            Step step = step(workflowId, A);
+            assertEquals(StepStatus.RETRYING, step.status());
+            assertEquals("lease expired: worker " + WORKER + " stopped renewing it", step.error());
+            assertEquals(60.0, secondsUntilNextRun(workflowId, A), 1.0, "the usual backoff");
+            assertNull(leaseExpiresAt(workflowId, A));
+            StepExecution execution = store.findExecutions(workflowId).get(0);
+            assertEquals(ExecutionStatus.ABANDONED, execution.status());
+            assertEquals(step.error(), execution.error());
+            assertEquals(true, execution.retryable());
+            assertNotNull(execution.finishedAt());
+            assertEquals(WorkflowStatus.RUNNING, store.findWorkflow(workflowId).orElseThrow().status());
+
+            makeDue(workflowId);
+            assertEquals(2, work.claim("worker-2").orElseThrow().attempt(), "an abandoned attempt counts");
+        }
+
+        @Test
+        void recoveryFailsTheWorkflowWhenNoRetriesAreLeft() {
+            UUID workflowId = store.create(single(new RetryPolicy(0, 1_000, 1_000, 1.0))).id();
+            work.claim(WORKER).orElseThrow();
+            setLease(workflowId, "-1 second");
+
+            assertEquals(1, work.recoverExpired());
+
+            assertEquals(StepStatus.FAILED, step(workflowId, A).status());
+            Workflow workflow = store.findWorkflow(workflowId).orElseThrow();
+            assertEquals(WorkflowStatus.FAILED, workflow.status());
+            assertEquals("step " + A + ": lease expired: worker " + WORKER + " stopped renewing it", workflow.error());
+        }
+
+        @Test
+        void aLateReportIsAcceptedUntilTheStepIsRecovered() {
+            UUID workflowId = store.create(single()).id();
+            ClaimedStep claimed = work.claim(WORKER).orElseThrow();
+            setLease(workflowId, "-1 second");
+
+            assertTrue(work.complete(claimed, Map.of("late", true)));
+
+            assertEquals(StepStatus.COMPLETED, step(workflowId, A).status());
+            assertNull(leaseExpiresAt(workflowId, A), "a finished step holds no lease");
+            assertEquals(0, work.recoverExpired());
+        }
+
+        @Test
+        void aReportAfterRecoveryIsRejected() {
+            UUID workflowId = store.create(single(TWO_RETRIES)).id();
+            ClaimedStep claimed = work.claim(WORKER).orElseThrow();
+            setLease(workflowId, "-1 second");
+            work.recoverExpired();
+
+            assertFalse(work.complete(claimed, Map.of()));
+            assertFalse(work.fail(claimed, "too late", true));
+            assertEquals(Set.of(claimed), work.renew(List.of(claimed)));
+            assertEquals(StepStatus.RETRYING, step(workflowId, A).status());
+        }
+
+        @Test
+        void concurrentRecoveryRecoversEachStepOnce() throws Exception {
+            int stepCount = 20;
+            UUID workflowId = store.create(independentSteps(stepCount)).id();
+            for (int i = 0; i < stepCount; i++) {
+                work.claim(WORKER).orElseThrow();
+            }
+            setLease(workflowId, "-1 second");
+
+            CountDownLatch go = new CountDownLatch(1);
+            List<Future<Integer>> recoverers = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                recoverers.add(threads.submit(() -> {
+                    go.await();
+                    return work.recoverExpired();
+                }));
+            }
+            go.countDown();
+            int recovered = 0;
+            for (Future<Integer> recoverer : recoverers) {
+                recovered += recoverer.get();
+            }
+
+            assertEquals(stepCount, recovered);
+            List<StepExecution> history = store.findExecutions(workflowId);
+            assertEquals(stepCount, history.size(), "one abandoned attempt per step, no more");
+            assertTrue(history.stream().allMatch(execution -> execution.status() == ExecutionStatus.ABANDONED));
+        }
+
+        private void setLease(UUID workflowId, String fromNow) {
+            PostgresTestDatabase.jdbi().useHandle(handle -> handle
+                    .createUpdate("""
+                            UPDATE steps SET lease_expires_at = now() + CAST(:fromNow AS interval)
+                            WHERE workflow_id = :id AND status = 'RUNNING'
+                            """)
+                    .bind("fromNow", fromNow)
+                    .bind("id", workflowId)
+                    .execute());
+        }
+
+        private double leaseSecondsLeft(UUID workflowId, String stepId) {
+            return PostgresTestDatabase.jdbi().withHandle(handle -> handle
+                    .createQuery("""
+                            SELECT EXTRACT(EPOCH FROM lease_expires_at - now())::float8
+                            FROM steps WHERE workflow_id = :workflowId AND step_id = :stepId
+                            """)
+                    .bind("workflowId", workflowId)
+                    .bind("stepId", uuid(stepId))
+                    .mapTo(Double.class)
+                    .one());
+        }
+
+        private java.time.Instant leaseExpiresAt(UUID workflowId, String stepId) {
+            return PostgresTestDatabase.jdbi().withHandle(handle -> handle
+                    .createQuery("SELECT lease_expires_at FROM steps WHERE workflow_id = :workflowId AND step_id = :stepId")
+                    .bind("workflowId", workflowId)
+                    .bind("stepId", uuid(stepId))
+                    .mapTo(java.time.Instant.class)
+                    .findOne()
+                    .orElse(null));
         }
     }
 

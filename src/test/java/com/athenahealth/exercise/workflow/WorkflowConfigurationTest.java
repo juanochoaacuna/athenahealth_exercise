@@ -51,6 +51,8 @@ class WorkflowConfigurationTest {
         assertEquals(Duration.milliseconds(500), worker.getPollInterval());
         assertEquals(Duration.seconds(5), worker.getErrorBackoff());
         assertEquals(Duration.seconds(8), worker.getShutdownGracePeriod());
+        assertEquals(Duration.seconds(10), worker.getLeaseDuration());
+        assertEquals(Duration.seconds(3), worker.getRenewInterval());
     }
 
     @Test
@@ -84,6 +86,14 @@ class WorkflowConfigurationTest {
         assertEquals(9090, ((HttpConnectorFactory) server.getApplicationConnectors().get(0)).getPort());
         assertEquals("worker-1", config.getWorker().getId());
         assertEquals(8, config.getWorker().getConcurrency());
+    }
+
+    @Test
+    void rejectsARenewIntervalLongerThanHalfTheLease() {
+        ConfigurationValidationException e = assertThrows(ConfigurationValidationException.class,
+                () -> factory.build(new ResourceConfigurationSourceProvider(), "config-invalid-lease.yml"));
+
+        assertTrue(e.getMessage().contains("renewInterval must be at most half of leaseDuration"), e.getMessage());
     }
 
     @Test

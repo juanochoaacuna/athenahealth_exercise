@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Leases: a running step is reserved for the worker that claimed it until lease_expires_at, which that worker keeps
+  pushing forward. Once it passes, any worker may recover the step, and the attempt is recorded as ABANDONED.
+-->
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="005-step-leases" author="workflow-engine">
+        <comment>Lease of a running step, and the ABANDONED outcome of an attempt whose lease expired.</comment>
+        <addColumn tableName="steps">
+            <column name="lease_expires_at" type="timestamp with time zone"
+                    remarks="while RUNNING: until when the step is reserved for worker_id"/>
+        </addColumn>
+        <!-- Recovery looks for RUNNING steps whose lease has expired. -->
+        <createIndex tableName="steps" indexName="ix_steps_status_lease_expires_at">
+            <column name="status"/>
+            <column name="lease_expires_at"/>
+        </createIndex>
+        <sql>
+            ALTER TABLE step_executions DROP CONSTRAINT ck_step_executions_status;
+            ALTER TABLE step_executions ADD CONSTRAINT ck_step_executions_status
+                CHECK (status IN ('RUNNING', 'COMPLETED', 'FAILED', 'ABANDONED'))
+        </sql>
+        <rollback>
+            <sql>
+                ALTER TABLE step_executions DROP CONSTRAINT ck_step_executions_status;
+                ALTER TABLE step_executions ADD CONSTRAINT ck_step_executions_status
+                    CHECK (status IN ('RUNNING', 'COMPLETED', 'FAILED'))
+            </sql>
+            <dropIndex tableName="steps" indexName="ix_steps_status_lease_expires_at"/>
+            <dropColumn tableName="steps" columnName="lease_expires_at"/>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>
