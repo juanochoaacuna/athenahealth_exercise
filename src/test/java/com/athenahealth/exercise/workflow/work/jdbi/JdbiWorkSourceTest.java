@@ -4,12 +4,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.athenahealth.exercise.workflow.definition.RetryPolicy;
 import com.athenahealth.exercise.workflow.definition.StepDefinition;
 import com.athenahealth.exercise.workflow.definition.StepType;
 import com.athenahealth.exercise.workflow.definition.WorkflowDefinition;
+import com.athenahealth.exercise.workflow.exception.WorkflowNotRetryableException;
 import com.athenahealth.exercise.workflow.store.ExecutionStatus;
 import com.athenahealth.exercise.workflow.store.Step;
 import com.athenahealth.exercise.workflow.store.StepExecution;
@@ -690,6 +692,132 @@ class JdbiWorkSourceTest {
                     .mapTo(java.time.Instant.class)
                     .findOne()
                     .orElse(null));
+        }
+    }
+
+    /** {@link WorkflowStore#retry}, driven through real claims and reports. */
+    @Nested
+    class ManualRetry {
+
+        @Test
+        void unknownWorkflowsAreEmpty() {
+            assertEquals(Optional.empty(), store.retry(UUID.randomUUID()));
+        }
+
+        @Test
+        void onlyFailedWorkflowsCanBeRetried() {
+            UUID pending = store.create(single()).id();
+            assertEquals(WorkflowStatus.PENDING, assertThrows(WorkflowNotRetryableException.class,
+                    () -> store.retry(pending)).status());
+
+            ClaimedStep claimed = work.claim(WORKER).orElseThrow();
+            assertEquals(WorkflowStatus.RUNNING, assertThrows(WorkflowNotRetryableException.class,
+                    () -> store.retry(pending)).status());
+
+            work.complete(claimed, Map.of());
+            assertEquals(WorkflowStatus.COMPLETED, assertThrows(WorkflowNotRetryableException.class,
+                    () -> store.retry(pending)).status());
+        }
+
+        @Test
+        void rerunsOnlyWhatDidNotFinish() {
+            UUID workflowId = store.create(diamond()).id();
+            work.complete(work.claim(WORKER).orElseThrow(), Map.of("a", 1));
+            ClaimedStep b = work.claim(WORKER).orElseThrow();
+            ClaimedStep c = work.claim(WORKER).orElseThrow();
+            work.fail(b, "fatal", false);
+            work.complete(c, Map.of("c", 1)); // a running sibling finishes after the failure
+
+            Workflow retried = store.retry(workflowId).orElseThrow();
+
+            assertEquals(WorkflowStatus.RUNNING, retried.status());
+            assertNull(retried.error());
+            assertNull(retried.finishedAt());
+            Step stepB = step(workflowId, B);
+            assertEquals(StepStatus.PENDING, stepB.status());
+            assertEquals(1, stepB.attempts(), "attempts over its whole life are kept");
+            assertEquals(0, stepB.roundAttempts(), "a fresh retry budget");
+            assertNull(stepB.error());
+            assertNull(stepB.finishedAt());
+            assertEquals(StepStatus.COMPLETED, step(workflowId, A).status());
+            assertEquals(StepStatus.COMPLETED, step(workflowId, C).status());
+            assertEquals(StepStatus.PENDING, step(workflowId, D).status());
+
+            ClaimedStep again = work.claim(WORKER).orElseThrow();
+            assertEquals(uuid(B), again.stepId(), "only B runs again");
+            assertEquals(2, again.attempt());
+            work.complete(again, Map.of("b", 2));
+            ClaimedStep d = work.claim(WORKER).orElseThrow();
+            assertEquals(Map.of(uuid(B), Map.of("b", 2), uuid(C), Map.of("c", 1)), d.dependencyOutputs());
+            work.complete(d, Map.of());
+
+            assertEquals(WorkflowStatus.COMPLETED, store.findWorkflow(workflowId).orElseThrow().status());
+            assertEquals(List.of(ExecutionStatus.FAILED, ExecutionStatus.COMPLETED),
+                    store.findExecutions(workflowId).stream()
+                            .filter(execution -> execution.stepId().equals(uuid(B)))
+                            .map(StepExecution::status)
+                            .toList(),
+                    "history spans both rounds");
+        }
+
+        @Test
+        void givesAStepLeftWaitingToRetryAFreshBudgetAndRunsItAtOnce() {
+            UUID workflowId = store.create(diamond()).id();
+            work.complete(work.claim(WORKER).orElseThrow(), Map.of());
+            ClaimedStep b = work.claim(WORKER).orElseThrow();
+            ClaimedStep c = work.claim(WORKER).orElseThrow();
+            work.fail(c, "transient", true); // C waits to retry...
+            work.fail(b, "fatal", false);    // ...when B fails the workflow
+            assertEquals(StepStatus.RETRYING, step(workflowId, C).status());
+
+            store.retry(workflowId).orElseThrow();
+
+            Step stepC = step(workflowId, C);
+            assertEquals(StepStatus.RETRYING, stepC.status());
+            assertEquals(0, stepC.roundAttempts());
+            List<UUID> claimed = List.of(work.claim(WORKER).orElseThrow().stepId(),
+                    work.claim(WORKER).orElseThrow().stepId());
+            assertEquals(List.of(uuid(B), uuid(C)), claimed, "both run again, without waiting for C's backoff");
+        }
+
+        @Test
+        void aStepStillRunningCarriesOnAcrossTheRetry() {
+            UUID workflowId = store.create(diamond()).id();
+            work.complete(work.claim(WORKER).orElseThrow(), Map.of());
+            ClaimedStep b = work.claim(WORKER).orElseThrow();
+            ClaimedStep c = work.claim(WORKER).orElseThrow();
+            work.fail(b, "fatal", false);
+
+            store.retry(workflowId).orElseThrow();
+
+            assertEquals(StepStatus.RUNNING, step(workflowId, C).status());
+            assertTrue(work.complete(c, Map.of()), "its claim is still valid");
+        }
+
+        @Test
+        void concurrentRetriesRetryOnce() throws Exception {
+            UUID workflowId = store.create(single()).id();
+            work.fail(work.claim(WORKER).orElseThrow(), "fatal", false);
+
+            CountDownLatch go = new CountDownLatch(1);
+            List<Future<Boolean>> retries = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                retries.add(threads.submit(() -> {
+                    go.await();
+                    try {
+                        return store.retry(workflowId).isPresent();
+                    } catch (WorkflowNotRetryableException e) {
+                        return false;
+                    }
+                }));
+            }
+            go.countDown();
+            int succeeded = 0;
+            for (Future<Boolean> retry : retries) {
+                succeeded += retry.get() ? 1 : 0;
+            }
+
+            assertEquals(1, succeeded);
         }
     }
 

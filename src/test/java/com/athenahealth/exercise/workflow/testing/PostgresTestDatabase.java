@@ -56,6 +56,18 @@ public final class PostgresTestDatabase {
         return JDBI;
     }
 
+    public static String jdbcUrl() {
+        return CONTAINER.getJdbcUrl();
+    }
+
+    public static String username() {
+        return CONTAINER.getUsername();
+    }
+
+    public static String password() {
+        return CONTAINER.getPassword();
+    }
+
     /** Empties every application table, so each test starts from a clean database. */
     public static void truncateAll() {
         JDBI.useHandle(handle -> handle.execute("TRUNCATE step_executions, step_dependencies, steps, workflows"));

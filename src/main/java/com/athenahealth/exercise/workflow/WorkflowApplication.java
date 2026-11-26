@@ -1,10 +1,14 @@
 package com.athenahealth.exercise.workflow;
 
+import com.athenahealth.exercise.workflow.api.DatabaseExceptionMapper;
+import com.athenahealth.exercise.workflow.api.WorkflowResource;
 import com.athenahealth.exercise.workflow.cli.WorkerCommand;
+import com.athenahealth.exercise.workflow.definition.DefinitionValidator;
 import com.athenahealth.exercise.workflow.steps.StepHandlerRegistry;
 import com.athenahealth.exercise.workflow.store.jdbi.JdbiSupport;
 import com.athenahealth.exercise.workflow.store.jdbi.JdbiWorkflowStore;
 import com.athenahealth.exercise.workflow.work.jdbi.JdbiWorkSource;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import io.dropwizard.configuration.EnvironmentVariableSubstitutor;
 import io.dropwizard.configuration.SubstitutingSourceProvider;
 import io.dropwizard.core.Application;
@@ -18,7 +22,7 @@ import org.jdbi.v3.core.Jdbi;
 /**
  * Entry point. One artifact, several commands:
  * <ul>
- *   <li>{@code server}: the HTTP API (built into Dropwizard);</li>
+ *   <li>{@code server}: the HTTP API ({@link WorkflowResource}, under {@code /api/v1});</li>
  *   <li>{@code worker}: executes workflow steps ({@link WorkerCommand});</li>
  *   <li>{@code db migrate}: applies the schema ({@link MigrationsBundle}).</li>
  * </ul>
@@ -42,6 +46,8 @@ public class WorkflowApplication extends Application<WorkflowConfiguration> {
 
     @Override
     public void initialize(Bootstrap<WorkflowConfiguration> bootstrap) {
+        // Times as ISO-8601 strings (2026-11-26T15:00:00Z) rather than numbers.
+        bootstrap.getObjectMapper().disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         // Allow ${VAR:-default} in config.yml; non-strict so the defaults apply when a variable is unset.
         bootstrap.setConfigurationSourceProvider(new SubstitutingSourceProvider(
                 bootstrap.getConfigurationSourceProvider(), new EnvironmentVariableSubstitutor(false)));
@@ -65,7 +71,12 @@ public class WorkflowApplication extends Application<WorkflowConfiguration> {
                 new JdbiWorkflowStore(jdbi),
                 new JdbiWorkSource(jdbi, configuration.getWorker().getLeaseDuration().toJavaDuration()),
                 StepHandlerRegistry.defaults(configuration.getLimits()));
-        // API resources are registered here in a later commit.
+
+        // Only served by the server command; other commands build the same environment but serve nothing.
+        DefinitionValidator validator = new DefinitionValidator(
+                configuration.getLimits(), environment.getObjectMapper(), services.stepHandlers());
+        environment.jersey().register(new WorkflowResource(services.store(), validator));
+        environment.jersey().register(new DatabaseExceptionMapper());
     }
 
     /**

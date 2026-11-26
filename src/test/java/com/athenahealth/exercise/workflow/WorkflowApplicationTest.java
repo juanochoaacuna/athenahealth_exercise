@@ -67,4 +67,15 @@ class WorkflowApplicationTest {
     private static Response adminGet(String path) {
         return APP.client().target("http://localhost:" + APP.getAdminPort() + path).request().get();
     }
+
+    @Test
+    void theApiAnswersServiceUnavailableWhileTheDatabaseIsUnreachable() {
+        Response response = APP.client()
+                .target("http://localhost:%d/api/v1/workflows".formatted(APP.getLocalPort()))
+                .request()
+                .get();
+
+        assertEquals(503, response.getStatus());
+        assertNotNull(response.getHeaderString("Retry-After"));
+    }
 }

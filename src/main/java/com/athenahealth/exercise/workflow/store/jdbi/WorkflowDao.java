@@ -3,6 +3,7 @@ package com.athenahealth.exercise.workflow.store.jdbi;
 import com.athenahealth.exercise.workflow.definition.RetryPolicy;
 import com.athenahealth.exercise.workflow.definition.StepDefinition;
 import com.athenahealth.exercise.workflow.definition.WorkflowDefinition;
+import com.athenahealth.exercise.workflow.exception.WorkflowNotRetryableException;
 import com.athenahealth.exercise.workflow.store.Step;
 import com.athenahealth.exercise.workflow.store.StepExecution;
 import com.athenahealth.exercise.workflow.store.StepStatus;
@@ -112,6 +113,48 @@ interface WorkflowDao {
             """)
     @RegisterConstructorMapper(Workflow.class)
     List<Workflow> listWorkflows(@Bind("limit") int limit, @Bind("offset") int offset);
+
+    /** See {@link com.athenahealth.exercise.workflow.store.WorkflowStore#retry}. */
+    @Transaction
+    default Optional<Workflow> retry(UUID workflowId) {
+        Optional<WorkflowStatus> status = lockWorkflow(workflowId);
+        if (status.isEmpty()) {
+            return Optional.empty();
+        }
+        if (status.get() != WorkflowStatus.FAILED) {
+            throw new WorkflowNotRetryableException(workflowId, status.get());
+        }
+        resetFailedSteps(workflowId);
+        resetRetryingSteps(workflowId);
+        return Optional.of(restartWorkflow(workflowId));
+    }
+
+    /** Taken first by every change to a workflow's state, so they happen one at a time (see the work source). */
+    @SqlQuery("SELECT status FROM workflows WHERE id = :id FOR UPDATE")
+    Optional<WorkflowStatus> lockWorkflow(@Bind("id") UUID id);
+
+    @SqlUpdate("""
+            UPDATE steps
+            SET status = 'PENDING', round_attempts = 0, error = NULL, finished_at = NULL, next_run_at = NULL
+            WHERE workflow_id = :id AND status = 'FAILED'
+            """)
+    int resetFailedSteps(@Bind("id") UUID id);
+
+    @SqlUpdate("""
+            UPDATE steps
+            SET round_attempts = 0, next_run_at = now()
+            WHERE workflow_id = :id AND status = 'RETRYING'
+            """)
+    int resetRetryingSteps(@Bind("id") UUID id);
+
+    @SqlQuery("""
+            UPDATE workflows
+            SET status = 'RUNNING', error = NULL, finished_at = NULL
+            WHERE id = :id
+            RETURNING id, name, status, error, created_at, started_at, finished_at
+            """)
+    @RegisterConstructorMapper(Workflow.class)
+    Workflow restartWorkflow(@Bind("id") UUID id);
 
     /** Dependencies as UUIDs, with repeats removed (the validator only warns about them). */
     private static Set<UUID> distinctUuids(List<String> ids) {

@@ -465,7 +465,8 @@ Tests that depend on timing use short leases and backoffs, and poll for outcomes
 
 Not yet settled. Candidates to defer, roughly in the order we'd pick them up if time allows:
 
-- Cancel running workflows (optional in the brief).- Step timeouts (partly follows from leases).
+- Cancel running workflows (optional in the brief).
+- Step timeouts (partly follows from leases).
 - Observability: metrics and structured logs.
 - Retry jitter.
 - Admin UI.
@@ -475,6 +476,8 @@ Not yet settled. Candidates to defer, roughly in the order we'd pick them up if 
 - Cron-style scheduling.
 - High availability of the state store.
 - Authentication and multi-tenancy.
+- Idempotent submission: an idempotency key, so a client retrying a timed-out `POST` can't create a duplicate workflow. *(Nice to have.)*
+- A cap on total request size. Each step's input is already capped by `limits.maxPayloadSize`. *(Nice to have.)*
 
 ## 10. Open questions and decisions
 
@@ -535,3 +538,9 @@ Decided in review on 2026-11-25.
 | 45 | Late reports | A report after the lease expired but before recovery is accepted (the attempt check still applies), and an expired lease can still be renewed until then. After recovery, reports and renewals of that claim are rejected. | 3.4, M0 commit 9 |
 | 46 | Shutdown and leases | Nothing special: steps interrupted after the grace period stay `RUNNING`, their leases expire and recovery takes them over like any crash. | 5.4, M0 commit 9 |
 | 47 | Lease settings | `worker.leaseDuration` (10 s) and `worker.renewInterval` (3 s), with validation that the interval is at most half the lease, so one late or failed renewal doesn't lose it. | 5.1, M0 commit 9 |
+| 48 | API shape | Versioned under `/api/v1/workflows`: `POST` submit (`201` + `Location`, with warnings), `GET` list, `GET {id}` (with steps), `GET {id}/executions`, `GET {id}/definition`, `POST {id}/retry`. Health stays on the admin port's `/healthcheck`. Cancel is out of scope. | M0 commit 10 |
+| 49 | Manual retry | `WorkflowStore.retry`, one transaction under the workflow lock, only from `FAILED` (else `409`; concurrent retries: one wins). Workflow back to `RUNNING` with error and finish time cleared. `FAILED` steps back to `PENDING` with a fresh budget; `RETRYING` steps get a fresh budget and are due at once; `COMPLETED`, `RUNNING` and `PENDING` steps untouched; attempts and history kept. | Assumption 4, 4.3, M0 commit 10 |
+| 50 | Error responses | One body shape, Dropwizard's `{code, message}`, plus `errors`/`warnings` for definitions. Malformed JSON `400`; invalid definition `422` listing every problem; unknown id (or not a UUID) `404`; retry not allowed `409`; bad paging `400`; database unreachable (no connection, SQL state 08/57P) `503` with `Retry-After: 5`; other database errors `500` with a logged error id. | M0 commit 10 |
+| 51 | API objects | Separate response records in an `api` package (`WorkflowSummary`, `WorkflowDetails`, `StepView`, `ExecutionView`, `WorkflowPage`, `ApiError`), so the JSON contract is independent of the store's Jdbi-annotated records. Times are ISO-8601 strings. | M0 commit 10 |
+| 52 | Listing | Newest first; `limit` 1–100 (default 20), `offset` ≥ 0; `{items, limit, offset, hasMore}`, with `hasMore` from fetching one extra row. No status filter yet. | M0 commit 10 |
+| 53 | Deferred API features | Idempotency keys on submit and a total request size cap: out of scope, recorded as nice to have (section 9). | Section 9 |

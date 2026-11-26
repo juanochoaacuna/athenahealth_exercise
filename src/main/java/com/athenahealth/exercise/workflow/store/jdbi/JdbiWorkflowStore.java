@@ -50,6 +50,11 @@ public final class JdbiWorkflowStore implements WorkflowStore {
     }
 
     @Override
+    public Optional<Workflow> retry(UUID workflowId) {
+        return dao.retry(Objects.requireNonNull(workflowId, "workflowId"));
+    }
+
+    @Override
     public List<Workflow> listWorkflows(int limit, int offset) {
         if (limit < 0 || offset < 0) {
             throw new IllegalArgumentException("limit and offset must not be negative, got %d and %d".formatted(limit, offset));
