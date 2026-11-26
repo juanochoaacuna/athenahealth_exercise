@@ -16,6 +16,7 @@ import io.dropwizard.jackson.Jackson;
 import io.dropwizard.jersey.validation.Validators;
 import io.dropwizard.jetty.HttpConnectorFactory;
 import io.dropwizard.util.DataSize;
+import io.dropwizard.util.Duration;
 import java.util.Map;
 import org.apache.commons.text.StringSubstitutor;
 import org.junit.jupiter.api.Test;
@@ -43,6 +44,7 @@ class WorkflowConfigurationTest {
         assertEquals(100, limits.getMaxStepsPerWorkflow());
         assertEquals(DataSize.kibibytes(64), limits.getMaxPayloadSize());
         assertEquals(20, limits.getMaxRetriesCeiling());
+        assertEquals(Duration.minutes(1), limits.getMaxSleep());
     }
 
     @Test

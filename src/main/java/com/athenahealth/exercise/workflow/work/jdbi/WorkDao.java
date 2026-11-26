@@ -55,6 +55,7 @@ interface WorkDao {
                 WHERE w.id = claimed.workflow_id AND w.status = 'PENDING'
             )
             SELECT c.workflow_id, c.step_id, c.type, c.input, c.worker_id,
+                   1 AS attempt, -- attempts are counted once retries exist
                    COALESCE((SELECT jsonb_object_agg(d.depends_on_step_id::text, dep.output)
                              FROM step_dependencies d
                              JOIN steps dep ON dep.workflow_id = d.workflow_id AND dep.step_id = d.depends_on_step_id

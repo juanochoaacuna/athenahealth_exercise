@@ -2,7 +2,10 @@ package com.athenahealth.exercise.workflow;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.dropwizard.util.DataSize;
+import io.dropwizard.util.Duration;
 import io.dropwizard.validation.MinDataSize;
+import io.dropwizard.validation.MinDuration;
+import java.util.concurrent.TimeUnit;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 
@@ -18,6 +21,10 @@ public class LimitsConfiguration {
 
     @Min(0)
     private int maxRetriesCeiling = 20;
+
+    @NotNull
+    @MinDuration(value = 1, unit = TimeUnit.MILLISECONDS)
+    private Duration maxSleep = Duration.minutes(1);
 
     /** Most steps a single workflow may have. */
     @JsonProperty
@@ -50,5 +57,16 @@ public class LimitsConfiguration {
     @JsonProperty
     public void setMaxRetriesCeiling(int maxRetriesCeiling) {
         this.maxRetriesCeiling = maxRetriesCeiling;
+    }
+
+    /** Longest a {@code sleep} step may ask to wait. */
+    @JsonProperty
+    public Duration getMaxSleep() {
+        return maxSleep;
+    }
+
+    @JsonProperty
+    public void setMaxSleep(Duration maxSleep) {
+        this.maxSleep = maxSleep;
     }
 }

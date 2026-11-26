@@ -15,6 +15,7 @@ import org.jdbi.v3.json.Json;
  * @param input              the step's parameters
  * @param dependencyOutputs  outputs of the steps it depends on, keyed by step id; empty if it has none
  * @param workerId           the worker that claimed it
+ * @param attempt            which attempt this is, starting at 1 (always 1 until retries exist)
  */
 public record ClaimedStep(
         UUID workflowId,
@@ -22,4 +23,5 @@ public record ClaimedStep(
         StepType type,
         @Json Map<String, Object> input,
         @Json Map<UUID, Map<String, Object>> dependencyOutputs,
-        String workerId) {}
+        String workerId,
+        int attempt) {}

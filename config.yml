@@ -30,6 +30,7 @@ limits:
   maxStepsPerWorkflow: 100
   maxPayloadSize: 64KiB     # per step input, measured as serialized JSON
   maxRetriesCeiling: 20     # highest maxRetries a step may ask for
+  maxSleep: 1 minute        # longest a sleep step may wait
 
 logging:
   level: INFO

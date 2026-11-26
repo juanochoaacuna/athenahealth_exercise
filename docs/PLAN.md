@@ -339,6 +339,7 @@ Every resource the system consumes has an explicit, configurable limit. Limits l
 | `limits.maxStepsPerWorkflow` | Size of a submitted DAG | 100 |
 | `limits.maxPayloadSize` | Size of a step's input (and later its output), as serialized JSON | 64 KiB |
 | `limits.maxRetriesCeiling` | Upper bound on any step's `maxRetries` | 20 |
+| `limits.maxSleep` | Longest a `sleep` step may wait | 1 minute |
 
 ### 5.2 Number of workers
 
@@ -385,7 +386,7 @@ Expected commit sequence:
 2. Workflow definition model and validation (unique ids, known types, existing dependencies, cycle detection, size limits from 5.1).
 3. PostgreSQL schema delivered through the migration command (Liquibase XML changesets). A `WorkflowStore` interface with a Jdbi 3 implementation (`JdbiWorkflowStore`): create, find, list.
 4. The `WorkSource` interface (3.1) and its PostgreSQL implementation (`JdbiWorkSource`): claim a ready step, complete it with an output, or fail it with an error. Adds step output, error, worker and timestamps, and workflow error and timestamps.
-5. Built-in step types (echo, sleep, flaky, aggregate) behind a handler interface.
+5. Built-in step types (echo, sleep, flaky, aggregate) behind a `StepHandler` interface, looked up in a `StepHandlerRegistry` that must cover every `StepType`. Each handler checks its own input, at submit time (through `DefinitionValidator`) and again before running.
 6. The worker:
    - claims ready steps in dependency order;
    - runs up to `WORKER_CONCURRENCY` of them in parallel, so independent branches run in parallel even with one worker;
@@ -509,3 +510,8 @@ Decided in review on 2026-11-25.
 | 23 | Claim order and locking | Oldest workflow first, then step id. One SQL statement claims with `FOR UPDATE SKIP LOCKED` and also starts the workflow on its first claim. | M0 commit 4 |
 | 24 | Outcome reporting | `complete`/`fail` lock the workflow row first, so steps finishing at the same moment can't leave the workflow unfinished. Completing the last step completes the workflow. Without retries yet, a failure fails the workflow at once; running siblings may finish. | M0 commit 4 |
 | 25 | Errors and timestamps | Steps store their error; the workflow's error lists every failed step's error, one per line, in failure order. Steps and workflows record `started_at` and `finished_at` from the database clock. | M0 commit 4 |
+| 26 | Step handler interface | `StepHandler.execute(ClaimedStep)` returns the step's output; handlers receive the claim directly (simplicity over a separate context object). `ClaimedStep` gains `attempt`, always 1 until retries. | M0 commit 5 |
+| 27 | Handler lookup | `StepHandlerRegistry`: an `EnumMap` from `StepType` to `StepHandler`. A registry missing a type can't be created, so a type without a handler fails at startup and in tests. | M0 commit 5 |
+| 28 | Input checks | Each handler validates its own input. `DefinitionValidator` asks it at submit time (through a `StepInputValidator` interface, so the definition package doesn't depend on the handlers), and the registry checks again before running. | M0 commit 5 |
+| 29 | Built-in behaviours | `echo` outputs its input. `sleep` waits `millis` (required, capped by `limits.maxSleep`) and stops when interrupted. `flaky` deterministically fails its first `failTimes` attempts. `aggregate` outputs its dependencies' outputs keyed by step id, plus a count, without merging. | M0 commit 5 |
+| 30 | Deferred | Whether some errors should skip retries is decided with retries (commit 7). The output size limit is checked by the worker (commit 6). | M0 commits 6–7 |

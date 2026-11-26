@@ -25,7 +25,7 @@ import org.slf4j.LoggerFactory;
  * <ul>
  *   <li>the workflow has a name and between 1 and {@code limits.maxStepsPerWorkflow} steps;</li>
  *   <li>every step has a UUID id, unique within the workflow (compared as UUIDs, so case doesn't matter);</li>
- *   <li>every step has a known {@link StepType};</li>
+ *   <li>every step has a known {@link StepType}, and an input that type accepts ({@link StepInputValidator});</li>
  *   <li>a step's input, serialized as JSON, fits in {@code limits.maxPayloadSize};</li>
  *   <li>retry settings are in range, with {@code maxRetries} at most {@code limits.maxRetriesCeiling};</li>
  *   <li>every dependency names another step of the same workflow (not the step itself);</li>
@@ -42,10 +42,12 @@ public final class DefinitionValidator {
 
     private final LimitsConfiguration limits;
     private final ObjectMapper objectMapper;
+    private final StepInputValidator inputValidator;
 
-    public DefinitionValidator(LimitsConfiguration limits, ObjectMapper objectMapper) {
+    public DefinitionValidator(LimitsConfiguration limits, ObjectMapper objectMapper, StepInputValidator inputValidator) {
         this.limits = Objects.requireNonNull(limits);
         this.objectMapper = Objects.requireNonNull(objectMapper);
+        this.inputValidator = Objects.requireNonNull(inputValidator);
     }
 
     public ValidationResult validate(WorkflowDefinition definition) {
@@ -109,9 +111,13 @@ public final class DefinitionValidator {
 
         if (step.type() == null) {
             issues.error(path + ".type", "is required");
-        } else if (StepType.fromJsonName(step.type()).isEmpty()) {
-            issues.error(path + ".type", "unknown step type '%s'; known types: %s"
-                    .formatted(step.type(), StepType.knownNames()));
+        } else {
+            StepType.fromJsonName(step.type()).ifPresentOrElse(
+                    type -> inputValidator.validate(type, step.input()).forEach(issue ->
+                            issues.error(path + ".input" + (issue.path().isEmpty() ? "" : "." + issue.path()),
+                                    issue.message())),
+                    () -> issues.error(path + ".type", "unknown step type '%s'; known types: %s"
+                            .formatted(step.type(), StepType.knownNames())));
         }
 
         long inputBytes = serializedSize(step.input());

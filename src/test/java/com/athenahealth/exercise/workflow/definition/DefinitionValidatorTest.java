@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.athenahealth.exercise.workflow.LimitsConfiguration;
+import com.athenahealth.exercise.workflow.steps.StepHandlerRegistry;
 import io.dropwizard.jackson.Jackson;
 import io.dropwizard.util.DataSize;
 import java.util.ArrayList;
@@ -28,7 +29,8 @@ class DefinitionValidatorTest {
     private static final int MAX_PAYLOAD_BYTES = 100;
     private static final int MAX_RETRIES = 5;
 
-    private final DefinitionValidator validator = new DefinitionValidator(limits(), Jackson.newObjectMapper());
+    private final DefinitionValidator validator =
+            new DefinitionValidator(limits(), Jackson.newObjectMapper(), StepHandlerRegistry.defaults(limits()));
 
     @Nested
     class AcceptsValidShapes {
@@ -123,6 +125,23 @@ class DefinitionValidatorTest {
             StepDefinition unknown = new StepDefinition(A, "ECHO", null, null, null);
             assertHasError(validator.validate(workflow(unknown)), "steps[0].type",
                     "unknown step type 'ECHO'; known types: echo, sleep, flaky, aggregate");
+        }
+
+        @Test
+        void checksInputAgainstWhatItsTypeNeeds() {
+            StepDefinition sleepWithoutMillis = new StepDefinition(A, "sleep", Map.of("ms", 5), null, null);
+            assertHasError(validator.validate(workflow(sleepWithoutMillis)), "steps[0].input.millis", "is required");
+        }
+
+        @Test
+        void acceptsInputItsTypeAccepts() {
+            assertValid(validator.validate(workflow(new StepDefinition(A, "sleep", Map.of("millis", 5), null, null))));
+        }
+
+        @Test
+        void skipsInputChecksForUnknownTypes() {
+            ValidationResult result = validator.validate(workflow(new StepDefinition(A, "teleport", null, null, null)));
+            assertEquals(1, result.errors().size(), result.errors().toString());
         }
 
         @Test

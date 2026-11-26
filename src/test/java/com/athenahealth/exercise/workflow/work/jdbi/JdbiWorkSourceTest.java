@@ -72,7 +72,7 @@ class JdbiWorkSourceTest {
 
             ClaimedStep claimed = work.claim(WORKER).orElseThrow();
 
-            assertEquals(new ClaimedStep(workflowId, uuid(A), StepType.ECHO, Map.of("message", "fetch"), Map.of(), WORKER),
+            assertEquals(new ClaimedStep(workflowId, uuid(A), StepType.ECHO, Map.of("message", "fetch"), Map.of(), WORKER, 1),
                     claimed);
             Step step = step(workflowId, A);
             assertEquals(StepStatus.RUNNING, step.status());
@@ -171,7 +171,7 @@ class JdbiWorkSourceTest {
             store.create(single());
             ClaimedStep claimed = work.claim(WORKER).orElseThrow();
             ClaimedStep impostor = new ClaimedStep(claimed.workflowId(), claimed.stepId(), claimed.type(),
-                    claimed.input(), claimed.dependencyOutputs(), "someone-else");
+                    claimed.input(), claimed.dependencyOutputs(), "someone-else", claimed.attempt());
 
             assertFalse(work.complete(impostor, Map.of()));
             assertEquals(StepStatus.RUNNING, step(claimed.workflowId(), A).status());
